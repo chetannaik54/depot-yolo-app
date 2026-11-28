@@ -3,6 +3,7 @@ package com.depot.yolo
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RectF
+import android.util.Log
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.CompatibilityList
 import org.tensorflow.lite.gpu.GpuDelegate
@@ -21,6 +22,8 @@ data class Detection(
     /** ByteTrack ID, or -1 when the detection is untracked. */
     val trackId: Int = -1,
 )
+
+private const val TAG = "YoloDetector"
 
 /**
  * YOLOv8/YOLO11 (COCO, detection head) TFLite wrapper.
@@ -47,7 +50,7 @@ class YoloDetector(
     /** Time spent inside interpreter.run for the last frame (ms). */
     var lastInferMs = 0L
         private set
-    private val interpreter: Interpreter
+    private var interpreter: Interpreter
 
     val inputW: Int
     private val inputH: Int
@@ -65,24 +68,30 @@ class YoloDetector(
                 FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength
             )
         }
-        val options = Interpreter.Options().setNumThreads(4)
+        fun cpuInterpreter() = Interpreter(model, Interpreter.Options().setNumThreads(4))
+
+        // Try the GPU on every device (many tablets are missing from Google's allowlist but
+        // work fine); a test inference below verifies it, with CPU fallback on any failure.
+        val listed = runCatching { CompatibilityList().isDelegateSupportedOnThisDevice }.getOrDefault(false)
+        var gpuInterpreter: Interpreter? = null
+        var gpuError: String? = null
         if (useGpu) {
-            runCatching {
-                if (CompatibilityList().isDelegateSupportedOnThisDevice) {
-                    gpuDelegate = GpuDelegate()
-                    options.addDelegate(gpuDelegate)
-                }
+            try {
+                val d = GpuDelegate()
+                gpuDelegate = d
+                gpuInterpreter = Interpreter(model, Interpreter.Options().addDelegate(d))
+            } catch (e: Throwable) {
+                Log.w(TAG, "GPU delegate unavailable", e)
+                gpuError = e.javaClass.simpleName
+                gpuDelegate?.close(); gpuDelegate = null
             }
         }
-        interpreter = try {
-            Interpreter(model, options)
-        } catch (e: Exception) {
-            // GPU delegate can fail at init on some devices -> fall back to CPU.
-            gpuDelegate?.close(); gpuDelegate = null
-            Interpreter(model, Interpreter.Options().setNumThreads(4))
+        interpreter = gpuInterpreter ?: cpuInterpreter()
+        backend = when {
+            gpuDelegate == null -> if (gpuError != null) "CPU (GPU unavailable: $gpuError)" else "CPU"
+            listed -> "GPU"
+            else -> "GPU (unlisted device)"
         }
-
-        backend = if (gpuDelegate != null) "GPU" else "CPU"
 
         val inShape = interpreter.getInputTensor(0).shape()   // [1, H, W, 3]
         inputH = inShape[1]; inputW = inShape[2]
@@ -97,6 +106,20 @@ class YoloDetector(
         inputBuffer = ByteBuffer.allocateDirect(4 * inputW * inputH * 3).order(ByteOrder.nativeOrder())
         pixels = IntArray(inputW * inputH)
         output = Array(1) { Array(outShape[1]) { FloatArray(outShape[2]) } }
+
+        // Warm-up doubles as a GPU sanity check; it must run on the thread that created
+        // the delegate, which is why the detector is constructed on the analysis thread.
+        if (gpuDelegate != null) {
+            try {
+                interpreter.run(inputBuffer, output)
+            } catch (e: Throwable) {
+                Log.w(TAG, "GPU inference failed, falling back to CPU", e)
+                runCatching { interpreter.close() }
+                gpuDelegate?.close(); gpuDelegate = null
+                interpreter = cpuInterpreter()
+                backend = "CPU (GPU failed: ${e.javaClass.simpleName})"
+            }
+        }
     }
 
     /** Runs inference on an upright (already rotated) bitmap. Not thread-safe. */

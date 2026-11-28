@@ -27,7 +27,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var cameraExecutor: ExecutorService
-    private var detector: YoloDetector? = null
+    @Volatile private var detector: YoloDetector? = null
+    private var detectorFailed = false
     private val tracker = ByteTracker()
 
     private val permissionLauncher =
@@ -43,14 +44,6 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         cameraExecutor = Executors.newSingleThreadExecutor()
-
-        try {
-            detector = YoloDetector(this)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to load model", e)
-            binding.statsText.text = "Model error: ${e.message}\nPlace yolov8n.tflite in app/src/main/assets/"
-            return
-        }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -90,7 +83,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun analyze(image: ImageProxy) {
-        val det = detector
+        // The detector is created lazily on this (analysis) thread: the TFLite GPU delegate
+        // must be created and used on the same thread.
+        val det = detector ?: createDetector()
         if (det == null) { image.close(); return }
         try {
             val t0 = System.nanoTime()
@@ -114,10 +109,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun createDetector(): YoloDetector? {
+        if (detectorFailed) return null
+        return try {
+            YoloDetector(this).also { detector = it }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Failed to load model", e)
+            detectorFailed = true
+            runOnUiThread {
+                binding.statsText.text = "Model error: ${e.message}\nPlace yolov8n.tflite in app/src/main/assets/"
+            }
+            null
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        // Close on the analysis thread (GPU delegate thread affinity), then stop it.
+        cameraExecutor.execute { detector?.close(); detector = null }
         cameraExecutor.shutdown()
-        detector?.close()
     }
 
     companion object { private const val TAG = "DepotYolo" }
