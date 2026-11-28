@@ -62,7 +62,7 @@ class AnalyticsEngineTest {
             listOf(Pt(0.5f, 0.2f), Pt(0.9f, 0.2f), Pt(0.9f, 0.9f), Pt(0.5f, 0.9f)))
         val e = AnalyticsEngine().apply { zones = listOf(zone); settings = Settings(dwellAlertSec = 3) }
         // Walk in, stay 5 s (dwell alert at 3 s), walk out.
-        val ev = run(e, 90) { i ->
+        val ev = run(e, 100) { i ->
             val x = when { i < 10 -> 0.3f + i * 0.03f; i < 70 -> 0.7f; else -> 0.7f - (i - 70) * 0.03f }
             listOf(tr(1, "person", x, 0.6f))
         }
@@ -71,6 +71,20 @@ class AnalyticsEngineTest {
         assertEquals(1, ev.count { it.type == EventType.DWELL_ALERT })
         assertTrue(ev.first { it.type == EventType.ZONE_EXIT }.detail.startsWith("dwell="))
         assertEquals(0, e.occupancy["Z1"] ?: 0)
+    }
+
+    @Test fun boundaryJitterDoesNotFlapOrReAlert() {
+        val zone = ZoneDef("Z9", "Danger", ZoneType.RESTRICTED,
+            listOf(Pt(0.5f, 0.2f), Pt(0.9f, 0.2f), Pt(0.9f, 0.9f), Pt(0.5f, 0.9f)))
+        val e = AnalyticsEngine().apply { zones = listOf(zone) }
+        // Walks in, then jitters across the x=0.5 edge every few frames for 6 s.
+        val ev = run(e, 80) { i ->
+            val x = if (i < 10) 0.4f + i * 0.02f else if ((i / 3) % 2 == 0) 0.52f else 0.48f
+            listOf(tr(1, "person", x, 0.6f))
+        }
+        assertEquals(1, ev.count { it.type == EventType.ZONE_ENTER })
+        assertEquals(1, ev.count { it.type == EventType.RESTRICTED_ALERT })
+        assertEquals(0, ev.count { it.type == EventType.ZONE_EXIT })
     }
 
     @Test fun storageZoneNeverRaisesDwellAlert() {

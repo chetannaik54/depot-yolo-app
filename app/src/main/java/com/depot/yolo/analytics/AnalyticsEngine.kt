@@ -31,6 +31,7 @@ class AnalyticsEngine {
         var frames = 0
         var lastMs = now
         val zoneEnter = HashMap<String, Long>()
+        val outsideSince = HashMap<String, Long>()   // zone id -> first frame seen outside (exit debounce)
         val dwellAlerted = HashSet<String>()
         val lastCross = HashMap<String, Long>()
         var anchor = Pt(0f, 0f)
@@ -119,6 +120,7 @@ class AnalyticsEngine {
         for (z in zs) {
             val inside = Geo.inPolygon(t.cur, z.points)
             val entered = t.zoneEnter[z.id]
+            if (inside) t.outsideSince.remove(z.id)
             if (inside && entered == null && t.frames >= 2) {
                 t.zoneEnter[z.id] = now
                 out += ev(now, EventType.ZONE_ENTER, t, z.name, z.type.name)
@@ -126,9 +128,15 @@ class AnalyticsEngine {
                     out += ev(now, EventType.RESTRICTED_ALERT, t, z.name, "${t.label} entered restricted zone")
                 }
             } else if (!inside && entered != null) {
-                out += ev(now, EventType.ZONE_EXIT, t, z.name, "dwell=${(now - entered) / 1000}s")
-                t.zoneEnter.remove(z.id)
-                t.dwellAlerted.remove(z.id)
+                // Debounce: only leave the zone after staying outside for a moment, so an object
+                // jittering on the boundary doesn't produce enter/exit storms or repeated alerts.
+                val since = t.outsideSince.getOrPut(z.id) { now }
+                if (now - since >= ZONE_EXIT_DEBOUNCE_MS) {
+                    out += ev(now, EventType.ZONE_EXIT, t, z.name, "dwell=${(since - entered) / 1000}s")
+                    t.zoneEnter.remove(z.id)
+                    t.dwellAlerted.remove(z.id)
+                    t.outsideSince.remove(z.id)
+                }
             } else if (inside && entered != null && z.type != ZoneType.STORAGE &&
                 now - entered > s.dwellAlertSec * 1000L && t.dwellAlerted.add(z.id)
             ) {
@@ -260,6 +268,7 @@ class AnalyticsEngine {
         const val STILL_MS = 1500L                  // time without moving before "stationary"
         const val GONE_MS = 6000L                   // track absent this long = gone (> tracker's 4 s)
         const val CROSS_DEBOUNCE_MS = 2000L
+        const val ZONE_EXIT_DEBOUNCE_MS = 1000L
         const val SESSION_END_GAP_MS = 5000L
         const val PICKUP_MIN_STILL_MS = 3000L
         const val UNEXPECTED_MIN_STILL_MS = 10_000L
