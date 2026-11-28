@@ -79,7 +79,10 @@ class AppearanceReid {
             h[(hb * 3 + sb) * 3 + vb] += 1f
             n++
         }
-        if (n > 0) for (i in h.indices) h[i] /= n
+        if (n > 0) {
+            val inv = 1f / n
+            for (i in h.indices) h[i] = h[i] * inv
+        }
         return h
     }
 
