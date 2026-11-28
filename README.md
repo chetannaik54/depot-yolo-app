@@ -33,7 +33,7 @@ Needs JDK 17, minSdk 24.
 
 - Assumes Ultralytics detection export, output `[1, 4+classes, anchors]`. Segmentation/pose/OBB heads need different decoding.
 - Plain resize (no letterbox) to the model input; slight accuracy loss on non-square frames, simpler box mapping.
-- Portrait only. Preview uses FILL_CENTER; overlay maths in `OverlayView` assumes that.
+- Preview uses FILL_CENTER; overlay maths in `OverlayView` assumes that. Works in portrait and landscape.
 - Tracker defaults (`ByteTracker(...)`): high 0.5, low 0.1, new-track 0.6, match 0.8, 30 lost frames. Tune `maxLostFrames` to your fps.
 - Tracking is class-agnostic (as in the reference ByteTrack); a track takes its latest detection's label.
 - New tracks appear after 2 consecutive frames (ByteTrack's unconfirmed stage).
