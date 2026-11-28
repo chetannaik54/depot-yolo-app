@@ -25,7 +25,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/src/main/assets/yolov8n.tflite
-          key: yolov8n-tflite-640-v2
+          key: yolov8n-tflite-640-v3
 
       - uses: actions/setup-python@v5
         if: steps.model-cache.outputs.cache-hit != 'true'
@@ -35,10 +35,13 @@ jobs:
       - name: Export YOLOv8n to TFLite
         if: steps.model-cache.outputs.cache-hit != 'true'
         run: |
-          # Pinned: newer Ultralytics exports TFLite via litert-torch, which crashes
-          # ("duplicate registrations for aten.miopen_batch_norm.default").
+          # Pinned toolchain. Newer Ultralytics exports TFLite via litert-torch (crashes:
+          # "duplicate registrations for aten.miopen_batch_norm.default"), and newer PyTorch
+          # needs onnxscript for ONNX export. Ultralytics 8.3.100 was built for torch 2.5.
+          pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
           pip install "ultralytics==8.3.100" "tensorflow==2.19.0" "tf_keras==2.19.0" "numpy<2" \
-            onnx onnxslim onnxruntime sng4onnx onnx_graphsurgeon "onnx2tf>=1.26.3" ai-edge-litert "protobuf>=5"
+            "onnx==1.17.0" "onnxruntime==1.20.1" onnxslim sng4onnx onnx_graphsurgeon \
+            "onnx2tf>=1.26.3" ai-edge-litert
           mkdir -p /tmp/export && cd /tmp/export
           yolo export model=yolov8n.pt format=tflite imgsz=640
           cp "$(find /tmp/export -name 'yolov8n_float32.tflite' | head -n1)" \
