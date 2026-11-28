@@ -1,0 +1,51 @@
+package com.depot.yolo
+
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
+
+/** Smoothed fps / latency plus memory, battery temperature and thermal state. */
+class PerfMonitor(private val ctx: Context) {
+    private var fps = 0f
+    private var latency = 0f
+    private var lastFrame = 0L
+
+    fun onFrame(latencyMs: Long) {
+        val now = SystemClock.elapsedRealtime()
+        if (lastFrame > 0) {
+            val inst = 1000f / (now - lastFrame).coerceAtLeast(1)
+            fps = if (fps == 0f) inst else fps * 0.9f + inst * 0.1f
+        }
+        lastFrame = now
+        latency = if (latency == 0f) latencyMs.toFloat() else latency * 0.9f + latencyMs * 0.1f
+    }
+
+    fun fps() = fps
+    fun latencyMs() = latency
+
+    fun summary(): String {
+        val rt = Runtime.getRuntime()
+        val memMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)
+        val temp = runCatching {
+            val i = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val t = i?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+            if (t > 0) "%.1f°C".format(t / 10f) else "?"
+        }.getOrDefault("?")
+        val thermal = if (Build.VERSION.SDK_INT >= 29) {
+            runCatching {
+                when (ctx.getSystemService(PowerManager::class.java).currentThermalStatus) {
+                    PowerManager.THERMAL_STATUS_NONE -> "ok"
+                    PowerManager.THERMAL_STATUS_LIGHT -> "light"
+                    PowerManager.THERMAL_STATUS_MODERATE -> "moderate"
+                    PowerManager.THERMAL_STATUS_SEVERE -> "SEVERE"
+                    else -> "CRITICAL"
+                }
+            }.getOrDefault("?")
+        } else "n/a"
+        return "mem ${memMb}MB · temp $temp · thermal $thermal"
+    }
+}

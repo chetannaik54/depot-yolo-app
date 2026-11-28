@@ -1,14 +1,32 @@
 package com.depot.yolo
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
 import android.util.Log
 import android.util.Size
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.ArrayAdapter
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -18,8 +36,29 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.depot.yolo.analytics.AnalyticsEngine
+import com.depot.yolo.analytics.ConfigStore
+import com.depot.yolo.analytics.EventRecord
+import com.depot.yolo.analytics.EventType
+import com.depot.yolo.analytics.LineDef
+import com.depot.yolo.analytics.Pt
+import com.depot.yolo.analytics.Settings
+import com.depot.yolo.analytics.TrackInput
+import com.depot.yolo.analytics.ZoneDef
+import com.depot.yolo.analytics.ZoneType
+import com.depot.yolo.data.EventDb
+import com.depot.yolo.data.EventUploader
+import com.depot.yolo.data.Exporter
+import com.depot.yolo.data.Snapshotter
+import com.depot.yolo.data.formatCounts
 import com.depot.yolo.databinding.ActivityMainBinding
 import com.depot.yolo.track.ByteTracker
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -27,9 +66,35 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var cameraExecutor: ExecutorService
+    private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+
+    // Vision pipeline (analysis thread only, except where noted).
     @Volatile private var detector: YoloDetector? = null
     private var detectorFailed = false
     private val tracker = ByteTracker()
+    private val reid = AppearanceReid()
+    private val engine = AnalyticsEngine()
+
+    // Persistence / services.
+    private lateinit var store: ConfigStore
+    private lateinit var db: EventDb
+    private lateinit var snapshots: Snapshotter
+    private lateinit var uploader: EventUploader
+    private lateinit var perf: PerfMonitor
+
+    // Config (UI thread writes, analysis thread reads).
+    @Volatile private var lines: List<LineDef> = emptyList()
+    @Volatile private var zones: List<ZoneDef> = emptyList()
+    @Volatile private var settings: Settings = Settings()
+
+    private var lastUiMs = 0L
+    private var frameCount = 0
+    private var detectorNote = ""
+    private var tone: ToneGenerator? = null
+
+    private val customDir get() = File(filesDir, "custom")
+
+    // ---- permissions & model import launchers ---------------------------------------------
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -39,16 +104,75 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val pickLabels =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                copyUri(uri, File(customDir, "labels.txt"))
+                Toast.makeText(this, "Custom model imported - restarting", Toast.LENGTH_SHORT).show()
+                recreate()
+            }
+        }
+
+    private val pickModel =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                customDir.mkdirs()
+                copyUri(uri, File(customDir, "model.tflite"))
+                Toast.makeText(this, "Now pick the matching labels.txt", Toast.LENGTH_LONG).show()
+                pickLabels.launch(arrayOf("*/*"))
+            }
+        }
+
+    // ---- lifecycle ------------------------------------------------------------------------
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         cameraExecutor = Executors.newSingleThreadExecutor()
+
+        store = ConfigStore(this)
+        db = EventDb(this)
+        snapshots = Snapshotter(this)
+        perf = PerfMonitor(this)
+        uploader = EventUploader(db) { settings }
+        tone = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 80) }.getOrNull()
+
+        lines = store.loadLines(); zones = store.loadZones(); settings = store.loadSettings()
+        applyConfig()
+        setupButtons()
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         ) startCamera() else permissionLauncher.launch(Manifest.permission.CAMERA)
     }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // Close on the analysis thread (GPU delegate thread affinity), then stop it.
+        cameraExecutor.execute { detector?.close(); detector = null }
+        cameraExecutor.shutdown()
+        ioExecutor.shutdown()
+        uploader.shutdown()
+        tone?.release()
+        db.close()
+    }
+
+    /** Pushes the current config to the engine and overlay. */
+    private fun applyConfig() {
+        engine.lines = lines; engine.zones = zones; engine.settings = settings
+        binding.overlay.setAnalytics(lines, zones, engine.occupancy)
+        if (!settings.heatmap) binding.overlay.setHeat(null)
+        if (!settings.reid) reid.reset()
+    }
+
+    private fun saveConfig() {
+        store.save(lines, zones, settings)
+        applyConfig()
+    }
+
+    // ---- camera ---------------------------------------------------------------------------
 
     private fun startCamera() {
         val providerFuture = ProcessCameraProvider.getInstance(this)
@@ -82,6 +206,8 @@ class MainActivity : AppCompatActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    // ---- analysis loop (camera thread) ----------------------------------------------------
+
     private fun analyze(image: ImageProxy) {
         // The detector is created lazily on this (analysis) thread: the TFLite GPU delegate
         // must be created and used on the same thread.
@@ -94,13 +220,41 @@ class MainActivity : AppCompatActivity() {
             val upright = if (rotation == 0) raw else Bitmap.createBitmap(
                 raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(rotation.toFloat()) }, true
             )
-            val results = tracker.update(det.detect(upright))
-            val ms = (System.nanoTime() - t0) / 1_000_000
+            val now = System.currentTimeMillis()
+            val s = settings
 
-            binding.overlay.update(results, upright.width, upright.height)
-            runOnUiThread {
-                binding.statsText.text = "${results.size} tracked · ${ms} ms (${if (ms > 0) 1000 / ms else 0} fps)\n" +
-                    "${det.backend} · ${det.inputW}px · model ${det.lastInferMs} ms"
+            var tracks = tracker.update(det.detect(upright), now)
+            if (s.reid) tracks = reid.apply(tracks, upright, now)
+
+            val events = engine.process(
+                tracks.filter { it.trackId >= 0 }.map {
+                    TrackInput(it.trackId, it.label.lowercase(), it.box.left, it.box.top, it.box.right, it.box.bottom)
+                },
+                now,
+            )
+            if (events.isNotEmpty()) handleEvents(events, upright, tracks, now)
+
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            perf.onFrame(ms)
+            frameCount++
+
+            binding.overlay.setAnalytics(lines, zones, engine.occupancy)
+            if (s.heatmap && frameCount % 10 == 0) {
+                binding.overlay.setHeat(engine.heat.copyOf(), AnalyticsEngine.GW, AnalyticsEngine.GH)
+            }
+            binding.overlay.update(tracks, upright.width, upright.height)
+
+            if (now - lastUiMs > 500) {
+                lastUiMs = now
+                val counts = formatCounts(db.counts(s.countsSince))
+                val stats = "${tracks.size} tracked · ${"%.1f".format(perf.fps())} fps · ${ms} ms\n" +
+                    "${det.backend} · ${det.inputW}px · model ${det.lastInferMs} ms" +
+                    (if (det.usingCustomModel) " · custom" else "") + "\n" +
+                    perf.summary() + "\n" + uploader.lastStatus + detectorNote
+                runOnUiThread {
+                    binding.statsText.text = stats
+                    binding.countsText.text = counts
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Analysis failed", e)
@@ -109,8 +263,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun handleEvents(events: List<EventRecord>, frame: Bitmap, tracks: List<Detection>, now: Long) {
+        val shot = events.firstOrNull { it.type in EventType.withSnapshot }
+            ?.let { snapshots.save(frame, tracks, it.type, now) }
+        var alert: EventRecord? = null
+        for (e in events) {
+            db.insert(if (e.type in EventType.withSnapshot) e.copy(snapshot = shot) else e)
+            if (e.type in EventType.alerts) alert = e
+        }
+        uploader.kick()
+        alert?.let { showAlert(it) }
+    }
+
+    private fun showAlert(e: EventRecord) {
+        runOnUiThread {
+            binding.alertBanner.text = "ALERT: ${e.type.replace('_', ' ')}\n${e.label} #${e.trackId} · ${e.source}"
+            binding.alertBanner.visibility = View.VISIBLE
+            binding.alertBanner.removeCallbacks(hideBanner)
+            binding.alertBanner.postDelayed(hideBanner, 5000)
+            runCatching { tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 250) }
+        }
+    }
+
+    private val hideBanner = Runnable { binding.alertBanner.visibility = View.GONE }
+
     private fun createDetector(): YoloDetector? {
         if (detectorFailed) return null
+        val model = File(customDir, "model.tflite")
+        val labels = File(customDir, "labels.txt")
+        if (model.exists() && labels.exists()) {
+            try {
+                return YoloDetector(this, customModel = model, customLabels = labels).also { detector = it }
+            } catch (e: Throwable) {
+                Log.e(TAG, "Custom model failed, using built-in", e)
+                detectorNote = "\nCustom model failed (${e.message}); using built-in"
+            }
+        }
         return try {
             YoloDetector(this).also { detector = it }
         } catch (e: Throwable) {
@@ -123,12 +311,251 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        // Close on the analysis thread (GPU delegate thread affinity), then stop it.
-        cameraExecutor.execute { detector?.close(); detector = null }
-        cameraExecutor.shutdown()
+    // ---- UI: buttons and dialogs (main thread) --------------------------------------------
+
+    private fun setupButtons() {
+        binding.btnZones.setOnClickListener { showZonesMenu() }
+        binding.btnCounts.setOnClickListener { showCounts() }
+        binding.btnEvents.setOnClickListener { showEvents() }
+        binding.btnExport.setOnClickListener { showExport() }
+        binding.btnSettings.setOnClickListener { showSettings() }
+        binding.btnCancel.setOnClickListener { stopDrawing() }
+        binding.btnFinish.setOnClickListener { finishZone() }
+        binding.overlay.onLineDrawn = { a, b ->
+            runOnUiThread {
+                stopDrawing()
+                promptText("Line name", "Line ${lines.size + 1}") { name ->
+                    lines = lines + LineDef(UUID.randomUUID().toString(), name, a, b)
+                    saveConfig()
+                }
+            }
+        }
+        binding.overlay.onZoneProgress = { n -> runOnUiThread { binding.btnFinish.isEnabled = n >= 3 } }
     }
+
+    private fun showZonesMenu() {
+        val items = arrayOf(
+            "Add counting line (tap 2 points)",
+            "Add zone (tap corners)",
+            "Delete line / zone",
+            if (settings.heatmap) "Hide movement heatmap" else "Show movement heatmap",
+            "Clear heatmap",
+        )
+        AlertDialog.Builder(this).setTitle("Lines & zones").setItems(items) { _, which ->
+            when (which) {
+                0 -> startDrawing("Tap the two ends of the line. The arrow marks the IN direction.", false) { binding.overlay.startLine() }
+                1 -> startDrawing("Tap each corner of the zone, then press Finish zone.", true) { binding.overlay.startZone() }
+                2 -> showDelete()
+                3 -> { settings = settings.copy(heatmap = !settings.heatmap); saveConfig() }
+                4 -> engine.resetHeat()
+            }
+        }.setNegativeButton("Close", null).show()
+    }
+
+    private fun startDrawing(hint: String, zone: Boolean, start: () -> Unit) {
+        binding.drawHint.text = hint
+        binding.drawHint.visibility = View.VISIBLE
+        binding.drawControls.visibility = View.VISIBLE
+        binding.btnFinish.visibility = if (zone) View.VISIBLE else View.GONE
+        binding.btnFinish.isEnabled = false
+        start()
+    }
+
+    private fun stopDrawing() {
+        binding.overlay.cancelDrawing()
+        binding.drawHint.visibility = View.GONE
+        binding.drawControls.visibility = View.GONE
+    }
+
+    private fun finishZone() {
+        val pts = binding.overlay.finishZone()
+        stopDrawing()
+        if (pts == null) { Toast.makeText(this, "A zone needs at least 3 corners", Toast.LENGTH_SHORT).show(); return }
+        promptZone(pts)
+    }
+
+    private fun promptZone(points: List<Pt>) {
+        val name = EditText(this).apply { setText("Zone ${zones.size + 1}"); setSelectAllOnFocus(true); inputType = InputType.TYPE_CLASS_TEXT }
+        val type = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, ZoneType.values().map { it.name })
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0)
+            addView(name); addView(type)
+        }
+        AlertDialog.Builder(this).setTitle("New zone").setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val n = name.text.toString().trim().ifEmpty { "Zone ${zones.size + 1}" }
+                zones = zones + ZoneDef(UUID.randomUUID().toString(), n, ZoneType.values()[type.selectedItemPosition], points)
+                saveConfig()
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun showDelete() {
+        val names = lines.map { "Line: ${it.name}" } + zones.map { "Zone: ${it.name} (${it.type.name.lowercase()})" }
+        if (names.isEmpty()) { Toast.makeText(this, "Nothing to delete", Toast.LENGTH_SHORT).show(); return }
+        AlertDialog.Builder(this).setTitle("Delete which?").setItems(names.toTypedArray()) { _, i ->
+            if (i < lines.size) lines = lines.filterIndexed { idx, _ -> idx != i }
+            else zones = zones.filterIndexed { idx, _ -> idx != i - lines.size }
+            saveConfig()
+        }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun showCounts() {
+        val since = settings.countsSince
+        val sinceTxt = if (since == 0L) "all time" else fmtTime(since)
+        AlertDialog.Builder(this).setTitle("Counts (since $sinceTxt)")
+            .setMessage(formatCounts(db.counts(since)))
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Correct…") { _, _ -> showCorrection() }
+            .setNegativeButton("New shift") { _, _ ->
+                AlertDialog.Builder(this).setTitle("Start a new shift?")
+                    .setMessage("Counts restart from zero. The event log and previous counts stay in the history and exports.")
+                    .setPositiveButton("Start") { _, _ -> settings = settings.copy(countsSince = System.currentTimeMillis()); saveConfig() }
+                    .setNegativeButton("Cancel", null).show()
+            }.show()
+    }
+
+    /** Manual count correction, stored as an auditable MANUAL event. */
+    private fun showCorrection() {
+        if (lines.isEmpty()) { Toast.makeText(this, "Add a counting line first", Toast.LENGTH_SHORT).show(); return }
+        val lineSp = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, lines.map { it.name }) }
+        val label = EditText(this).apply { hint = "Class (e.g. bag)"; inputType = InputType.TYPE_CLASS_TEXT }
+        val dirSp = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("IN", "OUT")) }
+        val delta = EditText(this).apply { hint = "Change (e.g. 1 or -2)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0)
+            addView(lineSp); addView(label); addView(dirSp); addView(delta)
+        }
+        AlertDialog.Builder(this).setTitle("Correct count").setView(box)
+            .setPositiveButton("Apply") { _, _ ->
+                val d = delta.text.toString().toIntOrNull()
+                val l = label.text.toString().trim().lowercase()
+                if (d == null || d == 0 || l.isEmpty()) { Toast.makeText(this, "Enter a class and a non-zero change", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
+                ioExecutor.execute {
+                    db.insert(EventRecord(ts = System.currentTimeMillis(), type = EventType.MANUAL, trackId = -1, label = l,
+                        source = lines[lineSp.selectedItemPosition].name, detail = dirSp.selectedItem.toString(), delta = d))
+                    uploader.kick()
+                }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun showEvents() {
+        val events = db.recent(100)
+        if (events.isEmpty()) { Toast.makeText(this, "No events yet", Toast.LENGTH_SHORT).show(); return }
+        val rows = events.map {
+            val cam = if (it.snapshot != null) " 📷" else ""
+            "${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(it.ts))}  ${it.type}  ${it.label}#${it.trackId}  ${it.source}  ${it.detail}$cam"
+        }
+        AlertDialog.Builder(this).setTitle("Latest events (tap 📷 rows for the snapshot)")
+            .setItems(rows.toTypedArray()) { _, i -> events[i].snapshot?.let { showSnapshot(it) } }
+            .setPositiveButton("Close", null)
+            .setNegativeButton("Clear log…") { _, _ ->
+                AlertDialog.Builder(this).setTitle("Delete the whole event log?")
+                    .setMessage("This removes all events, counts history and snapshots from this device. Export first if you need them.")
+                    .setPositiveButton("Delete") { _, _ -> ioExecutor.execute { db.clearAll(); snapshots.clear() } }
+                    .setNegativeButton("Cancel", null).show()
+            }.show()
+    }
+
+    private fun showSnapshot(path: String) {
+        val bmp = BitmapFactory.decodeFile(path)
+        if (bmp == null) { Toast.makeText(this, "Snapshot no longer available", Toast.LENGTH_SHORT).show(); return }
+        val iv = ImageView(this).apply { setImageBitmap(bmp); adjustViewBounds = true }
+        AlertDialog.Builder(this).setView(iv).setPositiveButton("Close", null).show()
+    }
+
+    private fun showExport() {
+        val items = arrayOf("Events CSV (full history)", "Shift report PDF", "Shift report JSON")
+        AlertDialog.Builder(this).setTitle("Export").setItems(items) { _, which ->
+            val s = settings; val l = lines; val z = zones
+            ioExecutor.execute {
+                try {
+                    when (which) {
+                        0 -> share(Exporter.csv(this, db, 0L), "text/csv")
+                        1 -> share(Exporter.pdf(this, db, s, l, z, s.countsSince), "application/pdf")
+                        else -> share(Exporter.json(this, db, s, l, z, s.countsSince), "application/json")
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Export failed", e)
+                    runOnUiThread { Toast.makeText(this, "Export failed: ${e.message}", Toast.LENGTH_LONG).show() }
+                }
+            }
+        }.setNegativeButton("Close", null).show()
+    }
+
+    private fun share(file: File, mime: String) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mime; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runOnUiThread { startActivity(Intent.createChooser(send, "Share ${file.name}")) }
+    }
+
+    private fun showSettings() {
+        val s = settings
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(8)) }
+        fun field(label: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT): EditText {
+            form.addView(TextView(this).apply { text = label; textSize = 12f })
+            return EditText(this).apply { setText(value); inputType = type; form.addView(this) }
+        }
+        val device = field("Device name", s.deviceName)
+        val url = field("Server URL (blank = offline only)", s.serverUrl, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        val token = field("API token", s.token)
+        val vehicles = field("Vehicle classes (comma separated)", s.vehicleClasses.joinToString(", "))
+        val forklifts = field("Forklift classes", s.forkliftClasses.joinToString(", "))
+        val people = field("Person classes", s.personClasses.joinToString(", "))
+        val dwell = field("Dwell alert (seconds)", s.dwellAlertSec.toString(), InputType.TYPE_CLASS_NUMBER)
+        val idle = field("Forklift idle after (seconds)", s.idleSec.toString(), InputType.TYPE_CLASS_NUMBER)
+        val reidBox = CheckBox(this).apply { text = "Experimental: appearance re-identification"; isChecked = s.reid; form.addView(this) }
+        form.addView(TextView(this).apply {
+            text = "Everything that is not a vehicle, forklift or person is counted as an inventory item."; textSize = 11f
+        })
+        form.addView(android.widget.Button(this).apply {
+            text = "Import custom model (.tflite + labels.txt)"
+            setOnClickListener { pickModel.launch(arrayOf("*/*")) }
+        })
+        form.addView(android.widget.Button(this).apply {
+            text = "Use built-in model"
+            setOnClickListener {
+                customDir.deleteRecursively(); Toast.makeText(this@MainActivity, "Restarting with built-in model", Toast.LENGTH_SHORT).show(); recreate()
+            }
+        })
+        AlertDialog.Builder(this).setTitle("Settings").setView(ScrollView(this).apply { addView(form, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) })
+            .setPositiveButton("Save") { _, _ ->
+                settings = settings.copy(
+                    deviceName = device.text.toString().trim().ifEmpty { "tablet-1" },
+                    serverUrl = url.text.toString().trim(),
+                    token = token.text.toString().trim(),
+                    vehicleClasses = ConfigStore.set(vehicles.text.toString()),
+                    forkliftClasses = ConfigStore.set(forklifts.text.toString()),
+                    personClasses = ConfigStore.set(people.text.toString()),
+                    dwellAlertSec = dwell.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: s.dwellAlertSec,
+                    idleSec = idle.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: s.idleSec,
+                    reid = reidBox.isChecked,
+                )
+                saveConfig()
+                uploader.kick()
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    // ---- small helpers --------------------------------------------------------------------
+
+    private fun promptText(title: String, default: String, onOk: (String) -> Unit) {
+        val et = EditText(this).apply { setText(default); setSelectAllOnFocus(true); inputType = InputType.TYPE_CLASS_TEXT }
+        val box = LinearLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(et, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT) }
+        AlertDialog.Builder(this).setTitle(title).setView(box)
+            .setPositiveButton("OK") { _, _ -> et.text.toString().trim().takeIf { it.isNotEmpty() }?.let(onOk) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun copyUri(uri: Uri, dest: File) {
+        dest.parentFile?.mkdirs()
+        contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { input.copyTo(it) } }
+    }
+
+    private fun fmtTime(ts: Long) = SimpleDateFormat("dd MMM HH:mm", Locale.US).format(Date(ts))
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     companion object { private const val TAG = "DepotYolo" }
 }

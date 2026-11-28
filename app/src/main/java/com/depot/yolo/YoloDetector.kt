@@ -18,15 +18,6 @@ import java.nio.channels.FileChannel
 import kotlin.math.max
 import kotlin.math.min
 
-data class Detection(
-    /** Normalized (0..1) box relative to the analysed frame. */
-    val box: RectF,
-    val label: String,
-    val score: Float,
-    /** ByteTrack ID, or -1 when the detection is untracked. */
-    val trackId: Int = -1,
-)
-
 private const val TAG = "YoloDetector"
 
 /**
@@ -40,10 +31,16 @@ class YoloDetector(
     private val confThreshold: Float = 0.10f, // low: ByteTrack needs low-score boxes too,
     private val iouThreshold: Float = 0.45f,
     useGpu: Boolean = true,
+    /** Optional user-imported model + labels (e.g. a custom paper-reel/gunny-bag model). */
+    customModel: java.io.File? = null,
+    customLabels: java.io.File? = null,
 ) : Closeable {
 
+    val usingCustomModel: Boolean = customModel != null
+
     private val labels: List<String> =
-        context.assets.open(labelFile).bufferedReader().readLines().filter { it.isNotBlank() }
+        (if (customLabels != null) customLabels.bufferedReader().readLines()
+        else context.assets.open(labelFile).bufferedReader().readLines()).map { it.trim() }.filter { it.isNotBlank() }
 
     private var gpuDelegate: GpuDelegate? = null
 
@@ -67,10 +64,14 @@ class YoloDetector(
     private val output: Array<Array<FloatArray>>
 
     init {
-        val model = context.assets.openFd(modelFile).use { fd ->
-            fd.createInputStream().channel.map(
-                FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength
-            )
+        val model = if (customModel != null) {
+            java.io.FileInputStream(customModel).use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, it.channel.size()) }
+        } else {
+            context.assets.openFd(modelFile).use { fd ->
+                fd.createInputStream().channel.map(
+                    FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength
+                )
+            }
         }
         fun cpuInterpreter() = Interpreter(model, Interpreter.Options().setNumThreads(4))
 
