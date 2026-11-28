@@ -32,9 +32,10 @@ Needs JDK 17, minSdk 24.
 ## Notes / known limits
 
 - Assumes Ultralytics detection export, output `[1, 4+classes, anchors]`. Segmentation/pose/OBB heads need different decoding.
-- Plain resize (no letterbox) to the model input; slight accuracy loss on non-square frames, simpler box mapping.
+- Letterbox preprocessing (aspect ratio preserved, grey padding) matches how YOLO was trained; boxes are mapped back to the original frame.
 - Preview uses FILL_CENTER; overlay maths in `OverlayView` assumes that. Works in portrait and landscape.
-- Tracker defaults (`ByteTracker(...)`): high 0.5, low 0.1, new-track 0.6, match 0.8, 30 lost frames. Tune `maxLostFrames` to your fps.
-- Tracking is class-agnostic (as in the reference ByteTrack); a track takes its latest detection's label.
+- Tracker defaults (`ByteTracker(...)`): high 0.5, low 0.1, new-track 0.6, match 0.8, lost tracks kept 4 s (`maxLostMs`, fps-independent).
+- Tracking is class-aware by default (`classAware = true`): IDs never jump between classes. Set false if your model flickers between similar classes.
+- Lost tracks have their velocity damped and duplicate tracks are pruned, so occluded/stationary objects keep their ID.
 - New tracks appear after 2 consecutive frames (ByteTrack's unconfirmed stage).
 - Not yet compiled or tested on a device.

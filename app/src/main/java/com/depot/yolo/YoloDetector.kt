@@ -2,6 +2,10 @@ package com.depot.yolo
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.util.Log
 import org.tensorflow.lite.Interpreter
@@ -122,11 +126,32 @@ class YoloDetector(
         }
     }
 
+    // Letterbox state: the frame is scaled to fit the model input with its aspect ratio
+    // preserved and grey (114) padding, exactly like Ultralytics does during training.
+    private val letterboxBitmap = Bitmap.createBitmap(inputW, inputH, Bitmap.Config.ARGB_8888)
+    private val letterboxCanvas = Canvas(letterboxBitmap)
+    private val letterboxPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val letterboxDst = Rect()
+    private var lbScale = 1f
+    private var lbPadX = 0f
+    private var lbPadY = 0f
+    private var frameW = 1
+    private var frameH = 1
+
     /** Runs inference on an upright (already rotated) bitmap. Not thread-safe. */
     fun detect(bitmap: Bitmap): List<Detection> {
-        val resized = Bitmap.createScaledBitmap(bitmap, inputW, inputH, true)
-        resized.getPixels(pixels, 0, inputW, 0, 0, inputW, inputH)
-        if (resized !== bitmap) resized.recycle()
+        frameW = bitmap.width; frameH = bitmap.height
+        lbScale = min(inputW / frameW.toFloat(), inputH / frameH.toFloat())
+        val newW = Math.round(frameW * lbScale)
+        val newH = Math.round(frameH * lbScale)
+        val padX = (inputW - newW) / 2
+        val padY = (inputH - newH) / 2
+        lbPadX = padX.toFloat(); lbPadY = padY.toFloat()
+
+        letterboxCanvas.drawColor(Color.rgb(114, 114, 114))
+        letterboxDst.set(padX, padY, padX + newW, padY + newH)
+        letterboxCanvas.drawBitmap(bitmap, null, letterboxDst, letterboxPaint)
+        letterboxBitmap.getPixels(pixels, 0, inputW, 0, 0, inputW, inputH)
 
         inputBuffer.rewind()
         for (p in pixels) {
@@ -161,10 +186,13 @@ class YoloDetector(
 
             var cx = value(0, i); var cy = value(1, i)
             var w = value(2, i); var h = value(3, i)
-            if (!normalized) { cx /= inputW; w /= inputW; cy /= inputH; h /= inputH }
+            if (normalized) { cx *= inputW; w *= inputW; cy *= inputH; h *= inputH }
+            // Model-input pixels -> original frame, normalized 0..1 (undo letterbox).
             val box = RectF(
-                (cx - w / 2).coerceIn(0f, 1f), (cy - h / 2).coerceIn(0f, 1f),
-                (cx + w / 2).coerceIn(0f, 1f), (cy + h / 2).coerceIn(0f, 1f),
+                (((cx - w / 2) - lbPadX) / lbScale / frameW).coerceIn(0f, 1f),
+                (((cy - h / 2) - lbPadY) / lbScale / frameH).coerceIn(0f, 1f),
+                (((cx + w / 2) - lbPadX) / lbScale / frameW).coerceIn(0f, 1f),
+                (((cy + h / 2) - lbPadY) / lbScale / frameH).coerceIn(0f, 1f),
             )
             candidates += Detection(box, labels[best], bestScore)
         }
