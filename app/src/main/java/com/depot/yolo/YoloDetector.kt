@@ -18,6 +18,8 @@ data class Detection(
     val box: RectF,
     val label: String,
     val score: Float,
+    /** ByteTrack ID, or -1 when the detection is untracked. */
+    val trackId: Int = -1,
 )
 
 /**
@@ -28,7 +30,7 @@ class YoloDetector(
     context: Context,
     modelFile: String = "yolov8n.tflite",
     labelFile: String = "labels.txt",
-    private val confThreshold: Float = 0.30f,
+    private val confThreshold: Float = 0.10f, // low: ByteTrack needs low-score boxes too,
     private val iouThreshold: Float = 0.45f,
     useGpu: Boolean = true,
 ) : Closeable {

@@ -19,6 +19,7 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import com.depot.yolo.databinding.ActivityMainBinding
+import com.depot.yolo.track.ByteTracker
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -27,6 +28,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var cameraExecutor: ExecutorService
     private var detector: YoloDetector? = null
+    private val tracker = ByteTracker()
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -94,12 +96,12 @@ class MainActivity : AppCompatActivity() {
             val upright = if (rotation == 0) raw else Bitmap.createBitmap(
                 raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(rotation.toFloat()) }, true
             )
-            val results = det.detect(upright)
+            val results = tracker.update(det.detect(upright))
             val ms = (System.nanoTime() - t0) / 1_000_000
 
             binding.overlay.update(results, upright.width, upright.height)
             runOnUiThread {
-                binding.statsText.text = "${results.size} objects · ${ms} ms (${if (ms > 0) 1000 / ms else 0} fps)"
+                binding.statsText.text = "${results.size} tracked · ${ms} ms (${if (ms > 0) 1000 / ms else 0} fps)"
             }
         } catch (e: Exception) {
             Log.e(TAG, "Analysis failed", e)

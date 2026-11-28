@@ -1,6 +1,6 @@
 # Depot YOLO
 
-Android app (Kotlin, CameraX, TensorFlow Lite) that runs YOLOv8 object detection on the live camera feed.
+Android app (Kotlin, CameraX, TensorFlow Lite) that runs YOLOv8 object detection with ByteTrack multi-object tracking on the live camera feed.
 
 ## 1. Export the model (once)
 
@@ -25,11 +25,16 @@ Needs JDK 17, minSdk 24.
 |---|---|
 | `MainActivity.kt` | Permission, CameraX preview + analysis loop |
 | `YoloDetector.kt` | TFLite load (GPU delegate with CPU fallback), preprocessing, decode, NMS |
-| `OverlayView.kt` | Draws boxes aligned with the preview |
+| `track/ByteTracker.kt` | ByteTrack: two-stage association (high then low score), Hungarian matching, lost-track recovery |
+| `track/KalmanFilter.kt` | Constant-velocity Kalman filter + small matrix helpers |
+| `OverlayView.kt` | Draws boxes and track IDs aligned with the preview |
 
 ## Notes / known limits
 
 - Assumes Ultralytics detection export, output `[1, 4+classes, anchors]`. Segmentation/pose/OBB heads need different decoding.
 - Plain resize (no letterbox) to the model input; slight accuracy loss on non-square frames, simpler box mapping.
 - Portrait only. Preview uses FILL_CENTER; overlay maths in `OverlayView` assumes that.
-- Not yet tested on a device.
+- Tracker defaults (`ByteTracker(...)`): high 0.5, low 0.1, new-track 0.6, match 0.8, 30 lost frames. Tune `maxLostFrames` to your fps.
+- Tracking is class-agnostic (as in the reference ByteTrack); a track takes its latest detection's label.
+- New tracks appear after 2 consecutive frames (ByteTrack's unconfirmed stage).
+- Not yet compiled or tested on a device.

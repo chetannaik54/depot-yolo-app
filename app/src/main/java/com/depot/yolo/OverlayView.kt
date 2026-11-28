@@ -41,11 +41,13 @@ class OverlayView @JvmOverloads constructor(
                 d.box.left * frameW * scale + dx, d.box.top * frameH * scale + dy,
                 d.box.right * frameW * scale + dx, d.box.bottom * frameH * scale + dy,
             )
-            val color = Color.HSVToColor(floatArrayOf((d.label.hashCode() and 0x7FFFFFFF) % 360f, 0.85f, 1f))
+            val hue = if (d.trackId >= 0) (d.trackId * 47) % 360f else (d.label.hashCode() and 0x7FFFFFFF) % 360f
+            val color = Color.HSVToColor(floatArrayOf(hue, 0.85f, 1f))
             boxPaint.color = color; bgPaint.color = color
             canvas.drawRect(r, boxPaint)
 
-            val text = "${d.label} ${(d.score * 100).toInt()}%"
+            val id = if (d.trackId >= 0) "#${d.trackId} " else ""
+            val text = "$id${d.label} ${(d.score * 100).toInt()}%"
             val tw = textPaint.measureText(text)
             val top = r.top - textPaint.textSize - 8f
             canvas.drawRect(r.left, min(top, r.top), r.left + tw + 16f, min(top, r.top) + textPaint.textSize + 10f, bgPaint)
