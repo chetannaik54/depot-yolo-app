@@ -25,7 +25,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/src/main/assets/yolov8n.tflite
-          key: yolov8n-tflite-640-v4
+          key: yolov8n-tflite-320-v1
 
       - uses: actions/setup-python@v5
         if: steps.model-cache.outputs.cache-hit != 'true'
@@ -46,7 +46,7 @@ jobs:
             "onnx2tf==1.26.3" ai-edge-litert
           python -c "import torch; print('torch', torch.__version__); assert torch.__version__.startswith('2.5.1')"
           mkdir -p /tmp/export && cd /tmp/export
-          yolo export model=yolov8n.pt format=tflite imgsz=640
+          yolo export model=yolov8n.pt format=tflite imgsz=320
           cp "$(find /tmp/export -name 'yolov8n_float32.tflite' | head -n1)" \
              "$GITHUB_WORKSPACE/app/src/main/assets/yolov8n.tflite"
 

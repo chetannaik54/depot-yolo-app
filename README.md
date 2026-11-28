@@ -6,11 +6,11 @@ Android app (Kotlin, CameraX, TensorFlow Lite) that runs YOLOv8 object detection
 
 ```bash
 pip install ultralytics
-yolo export model=yolov8n.pt format=tflite imgsz=640   # outputs yolov8n_saved_model/yolov8n_float32.tflite
+yolo export model=yolov8n.pt format=tflite imgsz=320   # outputs yolov8n_saved_model/yolov8n_float32.tflite
 cp yolov8n_saved_model/yolov8n_float32.tflite app/src/main/assets/yolov8n.tflite
 ```
 
-- Use `imgsz=320` for ~3x faster inference on weak devices.
+- Default is `imgsz=320` (~4x fewer FLOPs than 640; 640 gave ~2 fps on a tablet CPU). Use 416/480 if small objects are missed.
 - Custom model: replace `app/src/main/assets/labels.txt` with your class names (one per line, same order as training).
 - Model file is git-ignored (`*.tflite`).
 

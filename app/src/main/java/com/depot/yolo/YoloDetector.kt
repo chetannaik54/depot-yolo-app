@@ -39,9 +39,17 @@ class YoloDetector(
         context.assets.open(labelFile).bufferedReader().readLines().filter { it.isNotBlank() }
 
     private var gpuDelegate: GpuDelegate? = null
+
+    /** "GPU" or "CPU" - what the interpreter actually runs on. */
+    var backend = "CPU"
+        private set
+
+    /** Time spent inside interpreter.run for the last frame (ms). */
+    var lastInferMs = 0L
+        private set
     private val interpreter: Interpreter
 
-    private val inputW: Int
+    val inputW: Int
     private val inputH: Int
     private val numChannels: Int   // 4 + classes
     private val numAnchors: Int
@@ -74,6 +82,8 @@ class YoloDetector(
             Interpreter(model, Interpreter.Options().setNumThreads(4))
         }
 
+        backend = if (gpuDelegate != null) "GPU" else "CPU"
+
         val inShape = interpreter.getInputTensor(0).shape()   // [1, H, W, 3]
         inputH = inShape[1]; inputW = inShape[2]
         val outShape = interpreter.getOutputTensor(0).shape() // [1, C, N] or [1, N, C]
@@ -102,7 +112,9 @@ class YoloDetector(
             inputBuffer.putFloat((p and 0xFF) / 255f)
         }
         inputBuffer.rewind()
+        val t0 = System.nanoTime()
         interpreter.run(inputBuffer, output)
+        lastInferMs = (System.nanoTime() - t0) / 1_000_000
         return postProcess()
     }
 

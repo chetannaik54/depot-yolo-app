@@ -104,7 +104,8 @@ class MainActivity : AppCompatActivity() {
 
             binding.overlay.update(results, upright.width, upright.height)
             runOnUiThread {
-                binding.statsText.text = "${results.size} tracked · ${ms} ms (${if (ms > 0) 1000 / ms else 0} fps)"
+                binding.statsText.text = "${results.size} tracked · ${ms} ms (${if (ms > 0) 1000 / ms else 0} fps)\n" +
+                    "${det.backend} · ${det.inputW}px · model ${det.lastInferMs} ms"
             }
         } catch (e: Exception) {
             Log.e(TAG, "Analysis failed", e)
