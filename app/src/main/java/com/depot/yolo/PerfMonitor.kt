@@ -24,6 +24,19 @@ class PerfMonitor(private val ctx: Context) {
         latency = if (latency == 0f) latencyMs.toFloat() else latency * 0.9f + latencyMs * 0.1f
     }
 
+    private val stages = LinkedHashMap<String, Float>()
+
+    /** Records one stage duration; smoothed (EMA) so the on-screen numbers are readable. */
+    fun stage(name: String, nanos: Long) {
+        val ms = nanos / 1_000_000f
+        val prev = stages[name]
+        stages[name] = if (prev == null) ms else prev * 0.9f + ms * 0.1f
+    }
+
+    /** e.g. "toBitmap 8.1 · rotate 3.0 · prep 4.2 · model 16.0 (ms)". Camera thread only. */
+    fun stageSummary(): String =
+        stages.entries.joinToString(" · ") { "${it.key} ${"%.1f".format(it.value)}" } + " (ms)"
+
     fun fps() = fps
     fun latencyMs() = latency
 

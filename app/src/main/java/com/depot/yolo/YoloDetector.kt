@@ -51,6 +51,16 @@ class YoloDetector(
     /** Time spent inside interpreter.run for the last frame (ms). */
     var lastInferMs = 0L
         private set
+
+    // Per-stage timings of the last detect() call, for profiling (nanoseconds).
+    /** Letterbox draw + pixel read + float conversion into the input buffer. */
+    var lastPrepNs = 0L
+        private set
+    var lastInferNs = 0L
+        private set
+    /** Output decode + class-aware NMS. */
+    var lastPostNs = 0L
+        private set
     private var interpreter: Interpreter
 
     val inputW: Int
@@ -141,6 +151,7 @@ class YoloDetector(
 
     /** Runs inference on an upright (already rotated) bitmap. Not thread-safe. */
     fun detect(bitmap: Bitmap): List<Detection> {
+        val tPrep0 = System.nanoTime()
         frameW = bitmap.width; frameH = bitmap.height
         lbScale = min(inputW / frameW.toFloat(), inputH / frameH.toFloat())
         val newW = Math.round(frameW * lbScale)
@@ -162,9 +173,14 @@ class YoloDetector(
         }
         inputBuffer.rewind()
         val t0 = System.nanoTime()
+        lastPrepNs = t0 - tPrep0
         interpreter.run(inputBuffer, output)
-        lastInferMs = (System.nanoTime() - t0) / 1_000_000
-        return postProcess()
+        val t1 = System.nanoTime()
+        lastInferNs = t1 - t0
+        lastInferMs = lastInferNs / 1_000_000
+        val result = postProcess()
+        lastPostNs = System.nanoTime() - t1
+        return result
     }
 
     private fun value(channel: Int, anchor: Int): Float =

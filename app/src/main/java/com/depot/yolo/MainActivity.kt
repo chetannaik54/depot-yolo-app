@@ -91,6 +91,7 @@ class MainActivity : AppCompatActivity() {
     private var frameCount = 0
     private var detectorNote = ""
     private var tone: ToneGenerator? = null
+    private var lastBeepMs = 0L
 
     private val customDir get() = File(filesDir, "custom")
 
@@ -216,15 +217,21 @@ class MainActivity : AppCompatActivity() {
         try {
             val t0 = System.nanoTime()
             val raw = image.toBitmap()
+            val t1 = System.nanoTime()
             val rotation = image.imageInfo.rotationDegrees
             val upright = if (rotation == 0) raw else Bitmap.createBitmap(
                 raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(rotation.toFloat()) }, true
             )
+            val t2 = System.nanoTime()
             val now = System.currentTimeMillis()
             val s = settings
 
-            var tracks = tracker.update(det.detect(upright), now)
+            val dets = det.detect(upright)
+            val t3 = System.nanoTime()
+            var tracks = tracker.update(dets, now)
+            val t4 = System.nanoTime()
             if (s.reid) tracks = reid.apply(tracks, upright, now)
+            val t5 = System.nanoTime()
 
             val events = engine.process(
                 tracks.filter { it.trackId >= 0 }.map {
@@ -232,9 +239,15 @@ class MainActivity : AppCompatActivity() {
                 },
                 now,
             )
-            if (events.isNotEmpty()) handleEvents(events, upright, tracks, now)
+            val t6 = System.nanoTime()
+            if (events.isNotEmpty()) {
+                // A database / snapshot failure must not drop the frame or freeze the overlay.
+                try { handleEvents(events, upright, tracks, now) }
+                catch (e: Exception) { Log.e(TAG, "Event handling failed; detection continues", e) }
+            }
+            val t7 = System.nanoTime()
 
-            val ms = (System.nanoTime() - t0) / 1_000_000
+            val ms = (t7 - t0) / 1_000_000
             perf.onFrame(ms)
             frameCount++
 
@@ -244,17 +257,34 @@ class MainActivity : AppCompatActivity() {
             }
             binding.overlay.update(tracks, upright.width, upright.height)
 
+            // Per-stage profile, sampled every frame and smoothed (EMA). detect() is split further.
+            perf.stage("toBitmap", t1 - t0)
+            perf.stage("rotate", t2 - t1)
+            perf.stage("letterbox+fill", det.lastPrepNs)
+            perf.stage("model", det.lastInferNs)
+            perf.stage("decode+nms", det.lastPostNs)
+            perf.stage("track", t4 - t3)
+            if (s.reid) perf.stage("reid", t5 - t4)
+            perf.stage("analytics", t6 - t5)
+            perf.stage("events", t7 - t6)
+            perf.stage("overlay", System.nanoTime() - t7)
+
+            var uiNanos = 0L
             if (now - lastUiMs > 500) {
+                val u0 = System.nanoTime()
                 lastUiMs = now
                 val counts = formatCounts(db.counts(s.countsSince))
                 val stats = "${tracks.size} tracked · ${"%.1f".format(perf.fps())} fps · ${ms} ms\n" +
                     "${det.backend} · ${det.inputW}px · model ${det.lastInferMs} ms" +
                     (if (det.usingCustomModel) " · custom" else "") + "\n" +
+                    perf.stageSummary() + "\n" +
                     perf.summary() + "\n" + uploader.lastStatus + detectorNote
                 runOnUiThread {
                     binding.statsText.text = stats
                     binding.countsText.text = counts
                 }
+                uiNanos = System.nanoTime() - u0
+                perf.stage("stats+db", uiNanos)
             }
         } catch (e: Exception) {
             Log.e(TAG, "Analysis failed", e)
@@ -281,7 +311,11 @@ class MainActivity : AppCompatActivity() {
             binding.alertBanner.visibility = View.VISIBLE
             binding.alertBanner.removeCallbacks(hideBanner)
             binding.alertBanner.postDelayed(hideBanner, 5000)
-            runCatching { tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 250) }
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (nowMs - lastBeepMs > 2000) {   // one beep per 2 s, however many alerts arrive
+                lastBeepMs = nowMs
+                runCatching { tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 250) }
+            }
         }
     }
 
@@ -445,7 +479,7 @@ class MainActivity : AppCompatActivity() {
         if (events.isEmpty()) { Toast.makeText(this, "No events yet", Toast.LENGTH_SHORT).show(); return }
         val rows = events.map {
             val cam = if (it.snapshot != null) " 📷" else ""
-            "${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(it.ts))}  ${it.type}  ${it.label}#${it.trackId}  ${it.source}  ${it.detail}$cam"
+            "${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(it.ts))}  ${it.type}  ${if (it.trackId >= 0) "${it.label}#${it.trackId}" else it.label}  ${it.source}  ${it.detail}$cam"
         }
         AlertDialog.Builder(this).setTitle("Latest events (tap 📷 rows for the snapshot)")
             .setItems(rows.toTypedArray()) { _, i -> events[i].snapshot?.let { showSnapshot(it) } }
