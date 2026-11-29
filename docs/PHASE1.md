@@ -9,15 +9,15 @@ anything that needs the tablet is listed under *Needs physical validation*.
 
 | # | Task | Files affected | Verify with | Status |
 |---|---|---|---|---|
-| 1 | Static review of Zones/Counts/Events/Export/Settings integration; fix defects found | `MainActivity.kt` | Code review + CI build; **tablet** for behaviour | |
-| 1a | Isolate event-handling failures so a DB/snapshot error cannot drop the frame | `MainActivity.kt` | CI build; tablet | |
-| 1b | Events list: no `#-1` for manual corrections | `MainActivity.kt` | CI build; tablet | |
-| 1c | Throttle alert beeps | `MainActivity.kt` | CI build; tablet | |
-| 1d | Written tablet validation script (every flow, expected result, pass/fail) | `docs/device-validation.md` (new) | Run on tablet | |
-| 2 | Move tracker scenarios into repo unit tests | `app/src/test/.../track/ByteTrackerTest.kt` (new), `app/src/test/java/android/graphics/RectF.kt` (test-only stub) | `./gradlew testDebugUnitTest` (CI) + standalone run | |
-| 3 | Fix README inaccuracies; add an honest status legend | `README.md` | Re-read vs. code | |
-| 4 | Profile full pipeline: per-stage timers on screen + documented static findings | `PerfMonitor.kt`, `YoloDetector.kt`, `MainActivity.kt`, `docs/performance.md` (new) | Tablet readings | |
-| 5 | Run all unit tests, build debug APK, report | CI | Green run | |
+| 1 | Static review of Zones/Counts/Events/Export/Settings integration; fix defects found | `MainActivity.kt` | Code review + CI build; **tablet** for behaviour | Reviewed; defects fixed (1a–1c). **Behaviour needs tablet** |
+| 1a | Isolate event-handling failures so a DB/snapshot error cannot drop the frame | `MainActivity.kt` | CI build; tablet | Code done, CI green. **Needs tablet** |
+| 1b | Events list: no `#-1` for manual corrections | `MainActivity.kt` | CI build; tablet | Code done, CI green. **Needs tablet** |
+| 1c | Throttle alert beeps | `MainActivity.kt` | CI build; tablet | Code done, CI green. **Needs tablet** |
+| 1d | Written tablet validation script (every flow, expected result, pass/fail) | `docs/device-validation.md` (new) | Run on tablet | Written (25 tests). **Not run yet** |
+| 2 | Move tracker scenarios into repo unit tests | `app/src/test/.../track/ByteTrackerTest.kt` (new), `app/src/test/java/android/graphics/RectF.kt` (test-only stub) | `./gradlew testDebugUnitTest` (CI) + standalone run | **Done**: 10 tracker tests in repo, passing in CI (run #14) |
+| 3 | Fix README inaccuracies; add an honest status legend | `README.md` | Re-read vs. code | **Done** |
+| 4 | Profile full pipeline: per-stage timers on screen + documented static findings | `PerfMonitor.kt`, `YoloDetector.kt`, `MainActivity.kt`, `docs/performance.md` (new) | Tablet readings | Instrumented + documented. **Numbers need tablet** |
+| 5 | Run all unit tests, build debug APK, report | CI | Green run | **Done**: CI run #14 green (unit tests + debug APK) |
 
 ## Explicit non-goals (Phase 1)
 
