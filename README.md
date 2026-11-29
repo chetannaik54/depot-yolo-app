@@ -7,6 +7,26 @@ alerts) → local audit log → CSV/JSON/PDF export and optional sync to a Larav
 Works fully offline. A debug APK is built by GitHub Actions on every push
 (Actions → latest run → artifact `depot-yolo-debug-apk`).
 
+## Validation status (read this first)
+
+What "working" means in this README. Nothing is called working because it compiles.
+
+| Level | Meaning |
+|---|---|
+| **Device** | Seen working on the Android tablet (screenshots) |
+| **Unit** | Covered by automated unit tests that run in CI (`./gradlew testDebugUnitTest`) |
+| **Compiles** | Builds in CI; never run, so it may be broken |
+
+| Area | Level |
+|---|---|
+| Camera preview, YOLO detection (320px), letterbox alignment, GPU delegate (and CPU fallback), ByteTrack IDs, overlay, performance readout | **Device** |
+| Tracker logic (occlusion, expiry, class-awareness, low-score recovery) | **Unit** (10 tests) |
+| Analytics logic: line crossing, direction, debounce, zones, restricted alerts, sessions, idle, pickup/drop, unaccounted | **Unit** (16 tests) |
+| Zones / Counts / Events / Export / Settings screens, drawing lines and zones, snapshots, alerts, heatmap, sync, custom-model import, re-ID | **Compiles** only. Step-by-step tablet checks are in [`docs/device-validation.md`](docs/device-validation.md) |
+| Laravel receiver in `docs/laravel/` | Syntax-checked only |
+
+Phase 1 work plan: [`docs/PHASE1.md`](docs/PHASE1.md). Pipeline profiling: [`docs/performance.md`](docs/performance.md).
+
 ## Features
 
 | Area | What it does |
@@ -79,10 +99,17 @@ CI builds on every push. Locally: open in Android Studio (JDK 17, minSdk 24), ad
 | `OverlayView.kt` | Boxes, IDs, lines, zones, heatmap, touch drawing |
 | `AppearanceReid.kt`, `PerfMonitor.kt` | Experimental Re-ID; performance/thermal readout |
 | `docs/laravel/` | Laravel migration, model, controller, middleware for the sync API |
+| `docs/device-validation.md`, `docs/PHASE1.md`, `docs/performance.md` | Tablet test script, Phase 1 checklist, profiling notes |
+| `app/src/test/` | JUnit tests (`analytics/`, `track/`); `android/graphics/RectF.kt` is a test-only stand-in for the Android class |
+
+## Test videos and privacy
+
+This repository is **public**. Do not commit warehouse or personal videos/photos (they can contain
+people). Keep test footage on the tablet or in private storage.
 
 ## Known limits (read before relying on counts)
 
-- **Verified**: tracker logic (JVM tests, 8 scenarios) and analytics logic (15 unit tests: crossings, debounce, zones, sessions, idle, pickup/drop, unaccounted). The app compiles in CI, but the **UI flows are not yet exercised on a device**.
+- **Test coverage**: tracker (10 unit tests) and analytics engine (16 unit tests) only. The detector decode/letterbox, database, exporter, config store, uploader and overlay have **no automated tests**. The Zones/Counts/Events/Export/Settings screens have **not been validated on a device** (see the Validation status table).
 - Counting accuracy depends on the detector: with the COCO model it counts COCO classes only; real reel/bag accuracy needs a custom model and a **fixed camera** with a line placed where objects cross cleanly.
 - Pickup/drop, unexpected-movement and unaccounted-item events are **heuristics** (stationary/moving + proximity). Expect false positives; review the snapshots.
 - A session counts every item crossing any line while a vehicle is in the zone; it does not tie items to a specific truck load.
@@ -90,4 +117,4 @@ CI builds on every push. Locally: open in Android Studio (JDK 17, minSdk 24), ad
 - **Not implemented**: multi-camera tracking (needs several cameras, a real Re-ID model and camera calibration), inventory reconciliation against an ERP/stock record, video clips (snapshots only), snapshot upload to the server.
 - Detection runs on a single analysis thread; accuracy and fps depend on the device (320 px float model).
 - Network sync allows plain HTTP (`usesCleartextTraffic`) for on-prem servers; use HTTPS elsewhere.
-- Works in portrait and landscape; the overlay assumes the preview's FILL_CENTER crop.
+- Landscape has been seen working on the tablet; **portrait is unverified**. The overlay assumes the preview's FILL_CENTER crop.
