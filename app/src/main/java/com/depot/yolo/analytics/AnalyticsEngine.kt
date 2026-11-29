@@ -52,6 +52,17 @@ class AnalyticsEngine {
 
     fun resetHeat() = heat.fill(0f)
 
+    /**
+     * Forgets all per-track state, open sessions and the heatmap so a replay can start from
+     * scratch. Configuration (lines, zones, settings) is kept. Call from the thread that calls [process].
+     */
+    fun reset() {
+        states.clear()
+        sessions.clear()
+        resetHeat()
+        occupancy = emptyMap()
+    }
+
     fun process(tracks: List<TrackInput>, now: Long): List<EventRecord> {
         val out = ArrayList<EventRecord>()
         val s = settings

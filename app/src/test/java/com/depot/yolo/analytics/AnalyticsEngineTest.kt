@@ -190,4 +190,25 @@ class AnalyticsEngineTest {
         run(e, 10) { listOf(tr(1, "box", 0.5f, 0.5f)) }
         assertEquals(10f, e.heat.sum(), 0.001f)
     }
+
+    @Test fun resetForgetsStateAndRepeatsIdentically() {
+        val zone = ZoneDef("Z2", "Bay 1", ZoneType.LOADING,
+            listOf(Pt(0.5f, 0.1f), Pt(1f, 0.1f), Pt(1f, 1f), Pt(0.5f, 1f)))
+        val e = AnalyticsEngine().apply { zones = listOf(zone); lines = listOf(vLine) }
+        fun scenario() = run(e, 80) { i ->
+            val l = arrayListOf(tr(10, "truck", 0.8f, 0.9f, 0.3f, 0.5f))
+            if (i in 5..25) l += tr(1, "bag", 0.3f + (i - 5) * 0.02f, 0.5f)
+            l
+        }.map { "${it.type}@${it.ts}#${it.trackId}:${it.source}:${it.detail}" }
+
+        val first = scenario()
+        val heat1 = e.heat.sum()
+        assertTrue(first.any { it.startsWith(EventType.SESSION_START) })
+        e.reset()
+        assertEquals(0f, e.heat.sum(), 0f)
+        assertEquals(emptyMap<String, Int>(), e.occupancy)
+        val second = scenario()
+        assertEquals("a replay after reset must repeat the same events", first, second)
+        assertEquals(heat1, e.heat.sum(), 0.001f)
+    }
 }
