@@ -5,14 +5,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Matrix
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.util.Log
-import android.util.Size
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -28,13 +26,6 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageProxy
-import androidx.camera.core.Preview
-import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
-import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.depot.yolo.analytics.AnalyticsEngine
@@ -44,7 +35,6 @@ import com.depot.yolo.analytics.EventType
 import com.depot.yolo.analytics.LineDef
 import com.depot.yolo.analytics.Pt
 import com.depot.yolo.analytics.Settings
-import com.depot.yolo.analytics.TrackInput
 import com.depot.yolo.analytics.ZoneDef
 import com.depot.yolo.analytics.ZoneType
 import com.depot.yolo.data.EventDb
@@ -53,6 +43,10 @@ import com.depot.yolo.data.Exporter
 import com.depot.yolo.data.Snapshotter
 import com.depot.yolo.data.formatCounts
 import com.depot.yolo.databinding.ActivityMainBinding
+import com.depot.yolo.pipeline.FramePipeline
+import com.depot.yolo.source.CameraFrameSource
+import com.depot.yolo.source.Frame
+import com.depot.yolo.source.FrameSource
 import com.depot.yolo.track.ByteTracker
 import java.io.File
 import java.text.SimpleDateFormat
@@ -74,6 +68,8 @@ class MainActivity : AppCompatActivity() {
     private val tracker = ByteTracker()
     private val reid = AppearanceReid()
     private val engine = AnalyticsEngine()
+    private lateinit var pipeline: FramePipeline
+    private lateinit var cameraSource: FrameSource
 
     // Persistence / services.
     private lateinit var store: ConfigStore
@@ -140,6 +136,9 @@ class MainActivity : AppCompatActivity() {
         uploader = EventUploader(db) { settings }
         tone = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 80) }.getOrNull()
 
+        pipeline = FramePipeline({ detector ?: createDetector() }, tracker, reid, engine) { settings.reid }
+        cameraSource = CameraFrameSource(this, binding.previewView, cameraExecutor)
+
         lines = store.loadLines(); zones = store.loadZones(); settings = store.loadSettings()
         applyConfig()
         setupButtons()
@@ -173,123 +172,75 @@ class MainActivity : AppCompatActivity() {
         applyConfig()
     }
 
-    // ---- camera ---------------------------------------------------------------------------
+    // ---- frame source and pipeline --------------------------------------------------------
 
+    /** Starts the live camera as the frame source (CameraX setup lives in CameraFrameSource). */
     private fun startCamera() {
-        val providerFuture = ProcessCameraProvider.getInstance(this)
-        providerFuture.addListener({
-            val provider = providerFuture.get()
-
-            val preview = Preview.Builder().build()
-                .also { it.setSurfaceProvider(binding.previewView.surfaceProvider) }
-
-            val analysis = ImageAnalysis.Builder()
-                .setResolutionSelector(
-                    ResolutionSelector.Builder()
-                        .setResolutionStrategy(
-                            ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
-                        ).build()
-                )
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                .build()
-                .also { it.setAnalyzer(cameraExecutor, ::analyze) }
-
-            try {
-                provider.unbindAll()
-                // Many tablets only have a front camera; fall back to it.
-                val selector = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA))
-                    CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
-                provider.bindToLifecycle(this, selector, preview, analysis)
-            } catch (e: Exception) {
-                Log.e(TAG, "Camera bind failed", e)
-            }
-        }, ContextCompat.getMainExecutor(this))
+        cameraSource.start(::onFrame)
     }
 
-    // ---- analysis loop (camera thread) ----------------------------------------------------
+    /**
+     * Called by the frame source on the single analysis thread, once per frame.
+     * Runs the pipeline (detect -> track -> analytics) and then the UI/storage side effects.
+     */
+    private fun onFrame(frame: Frame) {
+        // The detector is created lazily on this (analysis) thread by the pipeline's provider: the
+        // TFLite GPU delegate must be created and used on the same thread.
+        val result = try {
+            pipeline.process(frame)
+        } catch (e: IllegalStateException) {
+            // Thread-affinity violation (GPU delegate / pipeline state used off its thread).
+            Log.e(TAG, "Pipeline thread violation", e)
+            runOnUiThread { binding.statsText.text = "ERROR: ${e.message}" }
+            return
+        } ?: return
+        val det = detector ?: return
+        val s = settings
+        val tracks = result.tracks
+        val events = result.events
+        val bitmap = frame.bitmap
 
-    private fun analyze(image: ImageProxy) {
-        // The detector is created lazily on this (analysis) thread: the TFLite GPU delegate
-        // must be created and used on the same thread.
-        val det = detector ?: createDetector()
-        if (det == null) { image.close(); return }
-        try {
-            val t0 = System.nanoTime()
-            val raw = image.toBitmap()
-            val t1 = System.nanoTime()
-            val rotation = image.imageInfo.rotationDegrees
-            val upright = if (rotation == 0) raw else Bitmap.createBitmap(
-                raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(rotation.toFloat()) }, true
-            )
-            val t2 = System.nanoTime()
-            val now = System.currentTimeMillis()
-            val s = settings
+        val e0 = System.nanoTime()
+        if (events.isNotEmpty()) {
+            // A database / snapshot failure must not drop the frame or freeze the overlay.
+            try { handleEvents(events, bitmap, tracks, frame.timestampMs) }
+            catch (e: Exception) { Log.e(TAG, "Event handling failed; detection continues", e) }
+        }
+        val e1 = System.nanoTime()
 
-            val dets = det.detect(upright)
-            val t3 = System.nanoTime()
-            var tracks = tracker.update(dets, now)
-            val t4 = System.nanoTime()
-            if (s.reid) tracks = reid.apply(tracks, upright, now)
-            val t5 = System.nanoTime()
+        val ms = (frame.sourceNanos + result.pipelineNanos + (e1 - e0)) / 1_000_000
+        perf.onFrame(ms)
+        frameCount++
 
-            val events = engine.process(
-                tracks.filter { it.trackId >= 0 }.map {
-                    TrackInput(it.trackId, it.label.lowercase(), it.box.left, it.box.top, it.box.right, it.box.bottom)
-                },
-                now,
-            )
-            val t6 = System.nanoTime()
-            if (events.isNotEmpty()) {
-                // A database / snapshot failure must not drop the frame or freeze the overlay.
-                try { handleEvents(events, upright, tracks, now) }
-                catch (e: Exception) { Log.e(TAG, "Event handling failed; detection continues", e) }
+        binding.overlay.setAnalytics(lines, zones, engine.occupancy)
+        if (s.heatmap && frameCount % 10 == 0) {
+            binding.overlay.setHeat(engine.heat.copyOf(), AnalyticsEngine.GW, AnalyticsEngine.GH)
+        }
+        binding.overlay.update(tracks, bitmap.width, bitmap.height)
+
+        // Per-stage profile, sampled every frame and smoothed (EMA).
+        for ((name, nanos) in frame.sourceStages) perf.stage(name, nanos)
+        for ((name, nanos) in result.stageNanos) perf.stage(name, nanos)
+        perf.stage("events", e1 - e0)
+        perf.stage("overlay", System.nanoTime() - e1)
+
+        // UI throttle uses real elapsed time: frame timestamps may be video time.
+        val uiNow = android.os.SystemClock.elapsedRealtime()
+        if (uiNow - lastUiMs > 500) {
+            val u0 = System.nanoTime()
+            lastUiMs = uiNow
+            val counts = formatCounts(db.counts(s.countsSince))
+            val threadTxt = if (det.threadName == pipeline.threadName) "thread ok" else "THREAD MISMATCH"
+            val stats = "${tracks.size} tracked · ${"%.1f".format(perf.fps())} fps · ${ms} ms\n" +
+                "${det.backend} · ${det.inputW}px · model ${det.lastInferMs} ms" +
+                (if (det.usingCustomModel) " · custom" else "") + " · $threadTxt\n" +
+                perf.stageSummary() + "\n" +
+                perf.summary() + "\n" + uploader.lastStatus + detectorNote
+            runOnUiThread {
+                binding.statsText.text = stats
+                binding.countsText.text = counts
             }
-            val t7 = System.nanoTime()
-
-            val ms = (t7 - t0) / 1_000_000
-            perf.onFrame(ms)
-            frameCount++
-
-            binding.overlay.setAnalytics(lines, zones, engine.occupancy)
-            if (s.heatmap && frameCount % 10 == 0) {
-                binding.overlay.setHeat(engine.heat.copyOf(), AnalyticsEngine.GW, AnalyticsEngine.GH)
-            }
-            binding.overlay.update(tracks, upright.width, upright.height)
-
-            // Per-stage profile, sampled every frame and smoothed (EMA). detect() is split further.
-            perf.stage("toBitmap", t1 - t0)
-            perf.stage("rotate", t2 - t1)
-            perf.stage("letterbox+fill", det.lastPrepNs)
-            perf.stage("model", det.lastInferNs)
-            perf.stage("decode+nms", det.lastPostNs)
-            perf.stage("track", t4 - t3)
-            if (s.reid) perf.stage("reid", t5 - t4)
-            perf.stage("analytics", t6 - t5)
-            perf.stage("events", t7 - t6)
-            perf.stage("overlay", System.nanoTime() - t7)
-
-            var uiNanos = 0L
-            if (now - lastUiMs > 500) {
-                val u0 = System.nanoTime()
-                lastUiMs = now
-                val counts = formatCounts(db.counts(s.countsSince))
-                val stats = "${tracks.size} tracked · ${"%.1f".format(perf.fps())} fps · ${ms} ms\n" +
-                    "${det.backend} · ${det.inputW}px · model ${det.lastInferMs} ms" +
-                    (if (det.usingCustomModel) " · custom" else "") + "\n" +
-                    perf.stageSummary() + "\n" +
-                    perf.summary() + "\n" + uploader.lastStatus + detectorNote
-                runOnUiThread {
-                    binding.statsText.text = stats
-                    binding.countsText.text = counts
-                }
-                uiNanos = System.nanoTime() - u0
-                perf.stage("stats+db", uiNanos)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Analysis failed", e)
-        } finally {
-            image.close()
+            perf.stage("stats+db", System.nanoTime() - u0)
         }
     }
 

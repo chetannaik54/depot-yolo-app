@@ -11,6 +11,8 @@ import android.util.Log
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.CompatibilityList
 import org.tensorflow.lite.gpu.GpuDelegate
+import com.depot.yolo.pipeline.FrameDetector
+import com.depot.yolo.util.ThreadOwner
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -34,7 +36,16 @@ class YoloDetector(
     /** Optional user-imported model + labels (e.g. a custom paper-reel/gunny-bag model). */
     customModel: java.io.File? = null,
     customLabels: java.io.File? = null,
-) : Closeable {
+) : FrameDetector, Closeable {
+
+    /**
+     * The TFLite GPU delegate must be created and used on one thread. This binds the detector to the
+     * thread that constructs it (the analysis thread) and detect() throws if anything else calls it.
+     */
+    private val threadOwner = ThreadOwner("YoloDetector").also { it.check() }
+
+    /** Name of the thread this detector (and its GPU delegate) belongs to. */
+    val threadName: String get() = threadOwner.threadName ?: "?"
 
     val usingCustomModel: Boolean = customModel != null
 
@@ -54,12 +65,12 @@ class YoloDetector(
 
     // Per-stage timings of the last detect() call, for profiling (nanoseconds).
     /** Letterbox draw + pixel read + float conversion into the input buffer. */
-    var lastPrepNs = 0L
+    override var lastPrepNs = 0L
         private set
-    var lastInferNs = 0L
+    override var lastInferNs = 0L
         private set
     /** Output decode + class-aware NMS. */
-    var lastPostNs = 0L
+    override var lastPostNs = 0L
         private set
     private var interpreter: Interpreter
 
@@ -150,7 +161,8 @@ class YoloDetector(
     private var frameH = 1
 
     /** Runs inference on an upright (already rotated) bitmap. Not thread-safe. */
-    fun detect(bitmap: Bitmap): List<Detection> {
+    override fun detect(bitmap: Bitmap): List<Detection> {
+        threadOwner.check()
         val tPrep0 = System.nanoTime()
         frameW = bitmap.width; frameH = bitmap.height
         lbScale = min(inputW / frameW.toFloat(), inputH / frameH.toFloat())
@@ -234,6 +246,9 @@ class YoloDetector(
     }
 
     override fun close() {
+        if (!threadOwner.isOwner()) {
+            android.util.Log.w("YoloDetector", "close() called off the owning thread '${threadOwner.threadName}'")
+        }
         interpreter.close()
         gpuDelegate?.close()
     }
