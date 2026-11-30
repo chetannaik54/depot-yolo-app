@@ -142,6 +142,16 @@ class MainActivity : AppCompatActivity() {
         lines = store.loadLines(); zones = store.loadZones(); settings = store.loadSettings()
         applyConfig()
         setupButtons()
+        // Benchmark aid: long-press the stats box to switch between bulk and the original per-float
+        // conversion (identical model input) and compare the lb.* timings on the same scene.
+        binding.statsText.setOnLongClickListener {
+            detector?.let { d ->
+                d.legacyConversion = !d.legacyConversion
+                perf.resetStages()
+                Toast.makeText(this, "Conversion: ${if (d.legacyConversion) "LEGACY (original loop)" else "bulk"}", Toast.LENGTH_SHORT).show()
+            }
+            true
+        }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -221,6 +231,10 @@ class MainActivity : AppCompatActivity() {
         // Per-stage profile, sampled every frame and smoothed (EMA).
         for ((name, nanos) in frame.sourceStages) perf.stage(name, nanos)
         for ((name, nanos) in result.stageNanos) perf.stage(name, nanos)
+        // Breakdown of "letterbox+fill" (draw / pixel read / float conversion).
+        perf.stage("lb.draw", det.lastDrawNs)
+        perf.stage("lb.pixels", det.lastPixelsNs)
+        perf.stage("lb.convert", det.lastConvertNs)
         perf.stage("events", e1 - e0)
         perf.stage("overlay", System.nanoTime() - e1)
 
@@ -233,7 +247,8 @@ class MainActivity : AppCompatActivity() {
             val threadTxt = if (det.threadName == pipeline.threadName) "thread ok" else "THREAD MISMATCH"
             val stats = "${tracks.size} tracked · ${"%.1f".format(perf.fps())} fps · ${ms} ms\n" +
                 "${det.backend} · ${det.inputW}px · model ${det.lastInferMs} ms" +
-                (if (det.usingCustomModel) " · custom" else "") + " · $threadTxt\n" +
+                (if (det.usingCustomModel) " · custom" else "") + " · $threadTxt" +
+                " · conv:${if (det.legacyConversion) "LEGACY" else "bulk"}\n" +
                 perf.stageSummary() + "\n" +
                 perf.summary() + "\n" + uploader.lastStatus + detectorNote
             runOnUiThread {

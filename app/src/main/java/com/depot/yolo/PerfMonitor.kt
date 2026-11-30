@@ -28,10 +28,16 @@ class PerfMonitor(private val ctx: Context) {
 
     /** Records one stage duration; smoothed (EMA) so the on-screen numbers are readable. */
     fun stage(name: String, nanos: Long) {
+        if (resetRequested) { resetRequested = false; stages.clear() }
         val ms = nanos / 1_000_000f
         val prev = stages[name]
         stages[name] = if (prev == null) ms else prev * 0.9f + ms * 0.1f
     }
+
+    @Volatile private var resetRequested = false
+
+    /** Asks for the smoothed stage values to restart (applied on the camera thread, which owns the map). */
+    fun resetStages() { resetRequested = true }
 
     /** e.g. "toBitmap 8.1 · rotate 3.0 · prep 4.2 · model 16.0 (ms)". Camera thread only. */
     fun stageSummary(): String =

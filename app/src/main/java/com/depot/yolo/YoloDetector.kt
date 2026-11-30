@@ -12,10 +12,12 @@ import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.CompatibilityList
 import org.tensorflow.lite.gpu.GpuDelegate
 import com.depot.yolo.pipeline.FrameDetector
+import com.depot.yolo.pipeline.InputConverter
 import com.depot.yolo.util.ThreadOwner
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.FloatBuffer
 import java.nio.channels.FileChannel
 import kotlin.math.max
 import kotlin.math.min
@@ -67,6 +69,24 @@ class YoloDetector(
     /** Letterbox draw + pixel read + float conversion into the input buffer. */
     override var lastPrepNs = 0L
         private set
+
+    // Breakdown of lastPrepNs (nanoseconds) so the dominant cost can be measured on the device.
+    /** Letterbox: fill grey + draw the frame into the model-size bitmap. */
+    var lastDrawNs = 0L
+        private set
+    /** Bitmap.getPixels into the int array. */
+    var lastPixelsNs = 0L
+        private set
+    /** ARGB ints -> float model input. */
+    var lastConvertNs = 0L
+        private set
+
+    /**
+     * Benchmark switch. false (default) = bulk conversion; true = the original per-float loop.
+     * Both produce byte-identical model input (proven in InputConverterTest); this only exists so the
+     * two can be timed on the same scene in one session (long-press the stats box in the app).
+     */
+    @Volatile var legacyConversion = false
     override var lastInferNs = 0L
         private set
     /** Output decode + class-aware NMS. */
@@ -82,6 +102,8 @@ class YoloDetector(
 
     private val inputBuffer: ByteBuffer
     private val pixels: IntArray
+    private val inputFloats: FloatBuffer     // float view of inputBuffer, for the bulk copy
+    private val floatScratch: FloatArray
     private val output: Array<Array<FloatArray>>
 
     init {
@@ -131,6 +153,8 @@ class YoloDetector(
 
         inputBuffer = ByteBuffer.allocateDirect(4 * inputW * inputH * 3).order(ByteOrder.nativeOrder())
         pixels = IntArray(inputW * inputH)
+        inputFloats = inputBuffer.asFloatBuffer()
+        floatScratch = FloatArray(inputW * inputH * 3)
         output = Array(1) { Array(outShape[1]) { FloatArray(outShape[2]) } }
 
         // Warm-up doubles as a GPU sanity check; it must run on the thread that created
@@ -175,16 +199,17 @@ class YoloDetector(
         letterboxCanvas.drawColor(Color.rgb(114, 114, 114))
         letterboxDst.set(padX, padY, padX + newW, padY + newH)
         letterboxCanvas.drawBitmap(bitmap, null, letterboxDst, letterboxPaint)
+        val tDraw = System.nanoTime()
         letterboxBitmap.getPixels(pixels, 0, inputW, 0, 0, inputW, inputH)
+        val tPixels = System.nanoTime()
 
-        inputBuffer.rewind()
-        for (p in pixels) {
-            inputBuffer.putFloat(((p shr 16) and 0xFF) / 255f)
-            inputBuffer.putFloat(((p shr 8) and 0xFF) / 255f)
-            inputBuffer.putFloat((p and 0xFF) / 255f)
-        }
-        inputBuffer.rewind()
+        if (legacyConversion) InputConverter.legacyFill(pixels, inputBuffer)
+        else InputConverter.fill(pixels, floatScratch, inputFloats)
+        inputBuffer.rewind()   // the model reads the ByteBuffer from position 0
         val t0 = System.nanoTime()
+        lastDrawNs = tDraw - tPrep0
+        lastPixelsNs = tPixels - tDraw
+        lastConvertNs = t0 - tPixels
         lastPrepNs = t0 - tPrep0
         interpreter.run(inputBuffer, output)
         val t1 = System.nanoTime()

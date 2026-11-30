@@ -52,3 +52,70 @@ Stats box, line 3 (smoothed per-stage milliseconds, camera thread):
 3. Trigger several alerts (restricted zone) → watch fps and `events`.
 4. 10 minutes busy → note `thermal` and whether fps drops (throttling).
 5. Send the screenshots; the numbers decide which fix above is worth doing.
+
+---
+
+# WP1.5 – image-preparation conversion (before / after)
+
+**Scope:** replace the per-float conversion loop in `YoloDetector.detect()` with a bulk conversion. Nothing else
+in preprocessing, the model input, resolution, GPU thread affinity or detection changed
+(`git diff` of `YoloDetector.kt` touches only the removed loop, its replacement and timers).
+
+## Baseline (measured on the tablet, WP1 APK = CI run #15, 320px model, GPU)
+
+Screenshot of the stats box: `15.3 fps · 56 ms`, `model 15 ms`, stage line
+`toBitmap 0.9 · rotate 0.0 · letterbox+fill 46.9 · model 14.9 · decode+nms 1.4 · track 0.3 · analytics 0.1 · events 0.0 · overlay 0.1 · stats+db 1.8`.
+`letterbox+fill` (46.9 ms) was ~75 % of the frame; the model was ~15 ms.
+
+## What changed
+
+| | Before | After |
+|---|---|---|
+| Conversion | `for (p in pixels)` → 3 × `ByteBuffer.putFloat` per pixel (307,200 calls at 320px) | one pass into a reusable `FloatArray` using a 256-entry lookup table, then **one** bulk `FloatBuffer.put` |
+| Code | inline in `detect()` | `pipeline/InputConverter.kt` (pure Kotlin, JVM-tested). The original loop is kept as `InputConverter.legacyFill` |
+
+## Equivalence evidence (JVM unit tests, `InputConverterTest`, 8 tests, all pass)
+
+The test oracle is a verbatim copy of the old loop. Output bytes are compared with `assertArrayEquals`:
+all 256 values in each of R/G/B, extremes and negative ints (alpha ≥ 0x80), all 256 alpha values (alpha ignored),
+random images at 320², 416² and 640² pixels, sizes 0–1023 (odd/tiny), the letterbox grey (114), exact float bit
+patterns for every 0–255 value, and buffer reuse/position reset. **Mutation check:** changing the lookup to the
+plausible-looking `v * (1f/255f)` makes all 8 tests fail, so a numerically different result cannot slip through.
+All 36 earlier tests still pass (44 total).
+
+## Why the effect on the tablet is a hypothesis, not a result
+
+A desktop-JVM micro-benchmark (HotSpot, **not** ART, indicative only) shows the old loop is cheap there:
+`legacy 0.31–0.52 ms` vs `bulk 0.27 ms` per 320×320 frame. So the loop is not inherently slow. The hypothesis for the
+tablet is that on Android each `putFloat` on a *direct* ByteBuffer is a native call, making ~307k of them expensive,
+while the bulk `put` is a single native copy. It could equally be that the dominant cost is the Canvas draw
+(`lb.draw`) or `Bitmap.getPixels` (`lb.pixels`), in which case this change will help little. **The timers below decide.**
+
+## How to measure before/after on the tablet (same scene, same session)
+
+New APK: stats line 2 ends with `conv:bulk` (default). Stage line now includes `lb.draw`, `lb.pixels`, `lb.convert`
+(they add up to `letterbox+fill`).
+
+1. Point the tablet at a fixed, static scene; wait ~15 s; screenshot the stats box (**bulk**).
+2. **Long-press the stats box** → toast "Conversion: LEGACY (original loop)", line 2 shows `conv:LEGACY`.
+   Wait ~15 s; screenshot (**legacy = the "before"**, byte-identical model input).
+3. Long-press again to return to bulk. Optionally repeat once more to rule out thermal drift.
+
+Please also note the `thermal`/`temp` values; a warm tablet slows everything.
+
+| Run | fps | total ms | lb.draw | lb.pixels | lb.convert | letterbox+fill | model |
+|---|---|---|---|---|---|---|---|
+| WP1 APK baseline (screenshot) | 15.3 | 56 | n/a | n/a | n/a | 46.9 | 14.9 |
+| **legacy** (same scene, new APK) | | | | | | | |
+| **bulk** (same scene, new APK) | | | | | | | |
+
+*(To be filled from the tablet. No tablet numbers for the new code exist yet.)*
+
+## Camera regression checks to repeat on the tablet after WP1.5
+
+1. Boxes still align with objects (letterbox mapping unchanged); same objects detected as before in `legacy` vs `bulk`.
+2. `GPU …`, `thread ok`, no `ERROR:` / `THREAD MISMATCH`.
+3. Track IDs stable on a moving object.
+4. Draw a counting line and cross it: IN/OUT counted (device-validation T1, T3, T5).
+5. Rotate the tablet: no crash (T20).
+6. Switching `conv:` legacy ↔ bulk several times does not crash or change what is detected.
