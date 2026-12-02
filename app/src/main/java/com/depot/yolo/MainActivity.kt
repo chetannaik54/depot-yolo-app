@@ -33,6 +33,7 @@ import com.depot.yolo.analytics.ConfigStore
 import com.depot.yolo.analytics.EventRecord
 import com.depot.yolo.analytics.EventType
 import com.depot.yolo.analytics.LineDef
+import com.depot.yolo.analytics.LiveClassCounter
 import com.depot.yolo.analytics.Pt
 import com.depot.yolo.analytics.Settings
 import com.depot.yolo.analytics.ZoneDef
@@ -68,6 +69,7 @@ class MainActivity : AppCompatActivity() {
     private val tracker = ByteTracker()
     private val reid = AppearanceReid()
     private val engine = AnalyticsEngine()
+    private val liveCounter = LiveClassCounter()
     private lateinit var pipeline: FramePipeline
     private lateinit var cameraSource: FrameSource
 
@@ -209,6 +211,8 @@ class MainActivity : AppCompatActivity() {
         val tracks = result.tracks
         val events = result.events
         val bitmap = frame.bitmap
+        // Live per-class count of what is visible now (smoothed over a few frames).
+        val liveText = LiveClassCounter.format(liveCounter.update(tracks.filter { it.trackId >= 0 }.map { it.label }))
 
         val e0 = System.nanoTime()
         if (events.isNotEmpty()) {
@@ -253,7 +257,7 @@ class MainActivity : AppCompatActivity() {
                 perf.summary() + "\n" + uploader.lastStatus + detectorNote
             runOnUiThread {
                 binding.statsText.text = stats
-                binding.countsText.text = counts
+                binding.countsText.text = liveText + "\n" + counts
             }
             perf.stage("stats+db", System.nanoTime() - u0)
         }

@@ -34,6 +34,7 @@ shown in the run title.
 | T22 | Sync (optional) | Needs a server; set URL + token; generate events | Stats line shows `Synced`; with Wi-Fi off shows `Offline (will retry)` and catches up later | ☐ |
 | T23 | Custom model (optional) | Settings → *Import custom model*, pick `.tflite` then `labels.txt` | App restarts, stats line shows `custom`; *Use built-in model* reverts | ☐ |
 | T24 | Performance run | 10 min with 3+ people in view | fps stable; `thermal` stays `ok`/`light`; note the stage line at idle, busy and during an event burst | ☐ |
+| T25 | Live per-class count | Put 2 keyboards (or 2 of any COCO object) in view, wait 2 s; then remove one; then bring it back; also cover/uncover one briefly | Top-right shows `LIVE  keyboard 2`; after removing one it drops to `keyboard 1` within ~0.5 s; returns to 2 after re-adding; a brief hand-cover does **not** flip the count. Note: objects the model scores below 60 % never start a track and are not counted | ☐ |
 
 ## Testing with video (e.g. iPhone clips)
 

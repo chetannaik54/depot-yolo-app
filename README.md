@@ -33,6 +33,7 @@ Phase 1 work plan: [`docs/PHASE1.md`](docs/PHASE1.md). Pipeline profiling: [`doc
 |---|---|
 | Detection | YOLOv8 (TFLite), letterbox preprocessing, GPU delegate with verified CPU fallback, NMS |
 | Tracking | ByteTrack (Kalman + Hungarian, two-stage association), class-aware, 4 s occlusion memory, duplicate pruning |
+| Live class count | Top-right box shows what is visible now, per class (e.g. `LIVE  keyboard 2 · person 1`), smoothed over 5 frames. Counts tracked objects only. **Compiles + Unit** (not yet seen on the tablet) |
 | Counting lines | Draw a line on the live view; counts IN/OUT per class, per-track debounce (no double counts) |
 | Zones | Polygon zones: storage, loading, unloading, dispatch, restricted; enter/exit/dwell, live occupancy |
 | Alerts | Restricted-zone entry, dwell overrun, unexpected movement, unaccounted item: banner + beep + snapshot |
