@@ -14,6 +14,8 @@ android {
         // CI passes its run number, so every build is newer than the last one.
         versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 1
         versionName = "1.0.$versionCode"
+        // Real tablets and phones are ARM; leaving out the emulator (x86) libraries keeps updates smaller.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     // One permanent key (GitHub secret SIGNING_KEY) lets new builds install over old ones. Without it, for
     // example on a developer's PC, the machine's own debug key is used.
