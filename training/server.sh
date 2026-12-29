@@ -158,30 +158,54 @@ shortcut() {
 
 public() { [ "$(curl -s -o /dev/null -m 20 -w '%{http_code}' "https://api.github.com/repos/$1")" = 200 ]; }   # visible without signing in
 
-# A key made here that opens only this one repository. Port 443, because office networks often block the usual one.
+# Two ways in. A key first; many office networks cut that connection, so otherwise a token over ordinary web traffic.
+# Both are made for this one repository only, and stay in $SYS.
 connect() {
   ready
-  local repo="${1:-}" key="$SYS/results_key"; repo="${repo#https://github.com/}"; repo="${repo%/}"; repo="${repo%.git}"
+  local repo="${1:-}" key="$SYS/results_key" new="$SYS/results.new" base="${DEPOT_GITHUB:-https://github.com}" out="" port host
+  repo="${repo#https://github.com/}"; repo="${repo%/}"; repo="${repo%.git}"
   [[ "$repo" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || die "write it like this: bash server.sh connect yourname/depot-results"
-  command -v ssh-keygen >/dev/null || die "ssh is missing. Install it with: sudo apt install openssh-client"
   ! public "$repo" || die "$repo is public. Make a PRIVATE repository, because results are not for everyone."
-  [ -f "$key" ] || ssh-keygen -q -t ed25519 -N "" -C depot-training -f "$key"
-  # GitHub's own identity, from its official address, so the reports cannot go to an impostor.
-  curl -fsS -m 30 https://api.github.com/meta | "$PY" -c 'import json,sys
-for k in json.load(sys.stdin)["ssh_keys"]: print("[ssh.github.com]:443", k)' >"$SYS/github_host" || die "GitHub could not be reached. Try again in a few minutes."
-  say "1. Open  https://github.com/$repo/settings/keys/new"
-  say "2. Title: laptop.  Key: copy this whole line:"; say; cat "$key.pub"; say
-  say "3. Tick 'Allow write access', then press Add key."
-  [ "${YES:-}" = 1 ] || read -r -p "Press Enter here when that is done. " _ </dev/tty
-  local new="$SYS/results.new"; rm -rf "$new"
-  GIT_SSH_COMMAND="ssh -i '$key' -o IdentitiesOnly=yes -o UserKnownHostsFile='$SYS/github_host' -o BatchMode=yes" \
-    git clone -q "${DEPOT_RESULTS_URL:-ssh://git@ssh.github.com:443/$repo.git}" "$new" || die "GitHub did not accept it. Check the repository name and the key, then run this again."
-  git -C "$new" config core.sshCommand "ssh -i '$key' -o IdentitiesOnly=yes -o UserKnownHostsFile='$SYS/github_host' -o BatchMode=yes -o ConnectTimeout=20"
+  export GIT_TERMINAL_PROMPT=0
+  if [ -f "$key" ]; then            # made by an earlier version of this command, and perhaps already added on GitHub
+    # GitHub's own identity, from its official address, so the reports cannot go to an impostor.
+    curl -fsS -m 30 https://api.github.com/meta | "$PY" -c 'import json,sys
+for k in json.load(sys.stdin)["ssh_keys"]: print("[ssh.github.com]:443", k); print("github.com", k)' >"$SYS/github_host" || die "GitHub could not be reached. Try again in a few minutes."
+    for port in 443 22; do
+      host="$([ $port = 443 ] && echo ssh.github.com || echo github.com)"
+      local ssh="ssh -i '$key' -o IdentitiesOnly=yes -o UserKnownHostsFile='$SYS/github_host' -o BatchMode=yes -o ConnectTimeout=10"
+      rm -rf "$new"
+      if out="$(GIT_SSH_COMMAND="$ssh" git clone -q -c core.sshCommand="$ssh" "ssh://git@$host:$port/$repo.git" "$new" 2>&1)"; then connected "$repo"; return; fi
+    done
+    say "The key did not work on this network, so here is the way that uses ordinary web traffic."; say
+  fi
+  say "1. Open  $base/settings/personal-access-tokens/new?name=depot-laptop&contents=write"
+  say "2. Expiration: choose the longest you are comfortable with. The reports stop on that day."
+  say "3. Repository access: 'Only select repositories', and choose ${repo#*/}."
+  say "4. Permissions: 'Contents' must be there with 'Read and write'. Add it if it is not."
+  say "5. Press Generate token and copy it. Treat it like a password: paste it only here."
+  local token
+  read -r -s -p "Paste the token here and press Enter (nothing will be shown): " token <"${DEPOT_TTY:-/dev/tty}"; say
+  token="$(tr -d '[:space:]' <<<"$token")"
+  [[ "$token" =~ ^(github_pat|ghp)_[A-Za-z0-9_]+$ ]] || die "that does not look like a token; it starts with github_pat_. Run this again."
+  local file="$SYS/results_token"; rm -f "$file"
+  (umask 077; printf '%s\n' "${base/:\/\//://x-access-token:$token@}" >"$file")
+  rm -rf "$new"
+  if ! out="$(git clone -q -c credential.helper= -c credential.helper="store --file='$file'" "$base/$repo.git" "$new" 2>&1)"; then
+    rm -f "$file"; say "$out" | tail -2
+    die "GitHub refused it. Check that the token is for ${repo#*/} and has Contents: Read and write, then run this again."
+  fi
+  connected "$repo"
+}
+
+connected() {   # the new copy works: put it in place and send a first report
+  local new="$SYS/results.new"
   git -C "$new" config user.name depot-training; git -C "$new" config user.email depot-training@localhost
-  git -C "$new" config depot.repo "$repo"
+  git -C "$new" config depot.repo "$1"
   rm -rf "$SYS/results"; mv "$new" "$SYS/results"
-  "$PY" "$HERE/auto.py" --report "$WORK" >/dev/null; send
-  say "Connected. From now on every report is sent to https://github.com/$repo by itself. Photos are never sent."
+  "$PY" "$HERE/auto.py" --report "$WORK" >/dev/null
+  (send) || die "reading works but writing does not. Give the token 'Contents: Read and write' (or the key 'Allow write access'), then run this again."
+  say "Connected. From now on every report is sent to https://github.com/$1 by itself. Photos are never sent."
 }
 
 send() {   # only report.txt
@@ -189,7 +213,7 @@ send() {   # only report.txt
   ! public "$(git -C "$r" config depot.repo)" || die "the results repository is public now. Nothing was sent."
   cp "$WORK/send-to-claude/report.txt" "$r/report.txt"; git -C "$r" add report.txt
   git -C "$r" diff --cached --quiet || git -C "$r" commit -qm "Report $(date '+%Y-%m-%d %H:%M')"
-  git -C "$r" push -q origin HEAD:refs/heads/main || die "the report could not be sent. It goes along with the next one."
+  GIT_TERMINAL_PROMPT=0 git -C "$r" push -q origin HEAD:refs/heads/main || die "the report could not be sent. It goes along with the next one."
   say "Report sent."
 }
 
