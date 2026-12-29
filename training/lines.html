@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Draw counting lines</title>
+<style>
+  :root { color-scheme: dark; --bg:#0f1626; --panel:#18223a; --line:#2b3a5e; --text:#e8edf8; --dim:#9aa8c7; --go:#2dd4a7; }
+  * { box-sizing:border-box; } [hidden] { display:none !important; }
+  body { margin:0; height:100dvh; display:flex; flex-direction:column; background:var(--bg); color:var(--text); font:15px system-ui, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:8px 12px; background:var(--panel); } .grow { flex:1; } .dim { color:var(--dim); }
+  main { flex:1; min-height:0; display:flex; } #stage { flex:1; min-width:0; position:relative; } canvas { position:absolute; inset:0; width:100%; height:100%; touch-action:none; cursor:crosshair; }
+  aside { width:290px; overflow:auto; padding:10px; background:var(--panel); border-left:1px solid var(--line); }
+  button, .btn { font:inherit; color:var(--text); background:#243252; border:1px solid var(--line); border-radius:8px; padding:9px 13px; cursor:pointer; }
+  .go { background:var(--go); color:#05251c; border-color:var(--go); font-weight:600; } button.on { outline:2px solid #fff; } button:disabled { opacity:.4; }
+  .item { border:1px solid var(--line); border-radius:8px; padding:9px; margin-bottom:10px; } .item label { display:block; margin-top:7px; color:var(--dim); font-size:13px; }
+  .item input { width:100%; font:inherit; color:var(--text); background:#0f1626; border:1px solid var(--line); border-radius:6px; padding:6px; } .two { display:flex; gap:8px; } .item button { margin-top:9px; padding:6px 10px; }
+  #start { margin:auto; max-width:600px; padding:24px; line-height:1.55; } #start input { display:none; } #start .btn { display:inline-block; margin:8px 8px 8px 0; } #err { color:#ff9d9d; }
+</style>
+</head>
+<body>
+<div id="start">
+  <h2>Draw counting lines and zones</h2>
+  <p>Open the <b>frame.jpg</b> from the results folder of your video. Nothing is sent to the internet.</p>
+  <label class="btn go">Open frame.jpg<input type="file" id="pic" accept="image/*"></label>
+  <label class="btn">Continue from a saved .json (first)<input type="file" id="old" accept=".json"></label>
+  <p id="err"></p>
+  <p class="dim">An object is counted when the <b>bottom of its box</b> crosses the line, so draw lines on the floor, across the path, where objects are in full view.</p>
+</div>
+<header id="top" hidden>
+  <button id="line">Add line</button><button id="zone">Add zone</button><button id="done" hidden>Finish zone</button><span id="hint" class="dim"></span><span class="grow"></span>
+  <label class="dim">Video name <input id="name" style="font:inherit;padding:7px;border-radius:6px;border:1px solid var(--line);background:#0f1626;color:var(--text)" placeholder="e.g. IMG_1234"></label>
+  <button id="save" class="go">Save</button>
+</header>
+<main id="main" hidden><div id="stage"><canvas id="c"></canvas></div><aside id="side"></aside></main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id); const S = { lines:[], zones:[] }; let img = null, mode = "", pts = [], drag = null, fit = { s:1, x:0, y:0 };
+const cv = $("c"), g = cv.getContext("2d"), G = "#50ff50", Z = "#ffc800";
+$("old").onchange = async e => { try { const j = JSON.parse(await e.target.files[0].text()); S.lines = j.lines || []; S.zones = j.zones || []; $("name").value = e.target.files[0].name.replace(/( ?\(\d+\))?\.json$/i, ""); $("err").textContent = "Loaded. Now open frame.jpg."; } catch { $("err").textContent = "That is not a saved lines file."; } };
+$("pic").onchange = async e => { try { img = await createImageBitmap(e.target.files[0]); } catch { $("err").textContent = "That is not a picture."; return; }
+  $("start").hidden = true; $("top").hidden = $("main").hidden = false; list(); if (!S.lines.length && !S.zones.length) start("line"); size(); };
+const X = p => fit.x + p[0] * img.width * fit.s, Y = p => fit.y + p[1] * img.height * fit.s;
+const at = e => { const r = cv.getBoundingClientRect(), f = v => Math.min(1, Math.max(0, v)); return [f((e.clientX - r.left - fit.x) / img.width / fit.s), f((e.clientY - r.top - fit.y) / img.height / fit.s)]; };
+function size() { if (!img) return; const r = $("stage").getBoundingClientRect(), d = devicePixelRatio; cv.width = r.width * d; cv.height = r.height * d; fit.s = Math.min(r.width / img.width, r.height / img.height); fit.x = (r.width - img.width * fit.s) / 2; fit.y = (r.height - img.height * fit.s) / 2; paint(); }
+new ResizeObserver(size).observe($("stage"));
+function start(m) { mode = m; pts = []; $("line").classList.toggle("on", m === "line"); $("zone").classList.toggle("on", m === "zone"); $("done").hidden = m !== "zone"; $("done").disabled = true;
+  $("hint").textContent = m === "line" ? "Drag across the path" : m === "zone" ? "Tap the corners one by one, then Finish zone" : "Drag a white dot to adjust"; paint(); }
+$("line").onclick = () => start(mode === "line" ? "" : "line"); $("zone").onclick = () => start(mode === "zone" ? "" : "zone");
+$("done").onclick = () => { S.zones.push({ name:free("Zone", S.zones), points:pts }); start(""); list(); };
+const free = (n, l) => { let i = 1; while (l.some(x => x.name === `${n} ${i}`)) i++; return `${n} ${i}`; };
+const dots = () => [...S.lines.flatMap(l => [[l, "a"], [l, "b"]]), ...S.zones.flatMap(z => z.points.map((_, i) => [z.points, i]))];
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); const p = at(e);
+  if (mode === "zone") { pts.push(p); $("done").disabled = pts.length < 3; } else if (mode === "line") drag = { from:p, to:p };
+  else { const d = dots().find(([o, k]) => Math.hypot(X(o[k]) - X(p), Y(o[k]) - Y(p)) < 18); if (d) drag = { dot:d }; } paint(); };
+cv.onpointermove = e => { if (!drag) return; const p = at(e); if (drag.dot) drag.dot[0][drag.dot[1]] = p; else drag.to = p; paint(); };
+cv.onpointerup = () => { const d = drag; drag = null; if (d && d.from && Math.hypot(X(d.from) - X(d.to), Y(d.from) - Y(d.to)) > 20) { S.lines.push({ name:free("Line", S.lines), a:d.from, b:d.to, object:"", expect_in:null, expect_out:null }); start(""); list(); } paint(); };
+function label(t, x, y, c) { g.font = "600 14px system-ui"; const w = g.measureText(t).width; g.fillStyle = "rgba(10,14,24,.85)"; g.fillRect(x, y - 20, w + 10, 22); g.fillStyle = c; g.fillText(t, x + 5, y - 4); }
+function arrow(a, b) { const x1 = X(a), y1 = Y(a), x2 = X(b), y2 = Y(b), L = Math.hypot(x2 - x1, y2 - y1) || 1, mx = (x1 + x2) / 2, my = (y1 + y2) / 2, nx = -(y2 - y1) / L, ny = (x2 - x1) / L, tx = mx + nx * 46, ty = my + ny * 46;
+  g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.moveTo(mx, my); g.lineTo(tx, ty); g.moveTo(tx - nx * 12 - ny * 9, ty - ny * 12 + nx * 9); g.lineTo(tx, ty); g.lineTo(tx - nx * 12 + ny * 9, ty - ny * 12 - nx * 9); g.stroke(); label("IN", tx + nx * 14 - 14, ty + ny * 14 + 10, G); }
+function paint() { if (!img) return; const d = devicePixelRatio; g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, cv.width, cv.height); g.drawImage(img, fit.x, fit.y, img.width * fit.s, img.height * fit.s); g.lineWidth = 3;
+  const poly = (ps, shut) => { g.strokeStyle = Z; g.beginPath(); ps.forEach((p, i) => i ? g.lineTo(X(p), Y(p)) : g.moveTo(X(p), Y(p))); if (shut) { g.closePath(); g.fillStyle = "rgba(255,200,0,.12)"; g.fill(); } g.stroke(); };
+  S.zones.forEach(z => { poly(z.points, true); label(z.name, X(z.points[0]), Y(z.points[0]), Z); }); if (pts.length) poly(pts, false);
+  g.strokeStyle = G; S.lines.forEach(l => { g.strokeStyle = G; arrow(l.a, l.b); label(l.name, X(l.a), Y(l.a), G); }); if (drag && drag.from) { g.strokeStyle = G; arrow(drag.from, drag.to); }
+  g.fillStyle = "#fff"; [...dots().map(([o, k]) => o[k]), ...pts].forEach(p => { g.beginPath(); g.arc(X(p), Y(p), 6, 0, 7); g.fill(); }); }
+function list() { const s = $("side"); s.innerHTML = ""; const add = (h, title, val, set, type = "text") => { const l = document.createElement("label"), i = document.createElement("input"); l.textContent = title; i.type = type; if (type === "number") i.min = 0; i.value = val ?? ""; i.oninput = () => { set(i.value); paint(); }; l.append(i); h.append(l); return l; };
+  const btn = (h, t, f) => { const b = document.createElement("button"); b.textContent = t; b.onclick = f; h.append(b, " "); };
+  const num = v => v === "" ? null : Math.max(0, Math.round(+v));
+  S.lines.forEach((l, i) => { const h = document.createElement("div"); h.className = "item"; add(h, "Line name", l.name, v => l.name = v); add(h, "Count only this object (empty = all)", l.object, v => l.object = v.trim().toLowerCase());
+    const t = document.createElement("div"); t.className = "two"; h.append(t); add(t, "Your count IN", l.expect_in, v => l.expect_in = num(v), "number"); add(t, "Your count OUT", l.expect_out, v => l.expect_out = num(v), "number");
+    btn(h, "Swap IN/OUT", () => { [l.a, l.b] = [l.b, l.a]; paint(); }); btn(h, "Delete", () => { S.lines.splice(i, 1); list(); paint(); }); s.append(h); });
+  S.zones.forEach((z, i) => { const h = document.createElement("div"); h.className = "item"; add(h, "Zone name", z.name, v => z.name = v); btn(h, "Delete", () => { S.zones.splice(i, 1); list(); paint(); }); s.append(h); });
+  const p = document.createElement("p"); p.className = "dim"; p.textContent = "Watch the clip and count by eye first. Enter your numbers, and the test tells you whether the AI agrees."; s.append(p); }
+$("save").onclick = () => { const n = $("name").value.trim().replace(/\.(mp4|mov|avi|mkv|m4v|webm|3gp)$/i, ""); if (!n) { alert("Enter the name of the video first, for example IMG_1234."); $("name").focus(); return; }
+  if (!S.lines.length && !S.zones.length) { alert("Draw a line or a zone first."); return; }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify({ lines:S.lines, zones:S.zones }, null, 1)], { type:"application/json" })); a.download = n + ".json"; a.click(); };
+</script>
+</body>
+</html>

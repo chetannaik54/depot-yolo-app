@@ -11,6 +11,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent))
 import pipeline as p
 import speed_test
+import video_test as v
 
 BOX = (10, 10, 110, 110)
 
@@ -107,6 +108,61 @@ class Pipeline(unittest.TestCase):
         with self.assertRaises(AssertionError):
             p.read_reviews(self.work, 13)
 
+
+
+class VideoCounting(unittest.TestCase):
+    """The same rules as the tablet app; the line runs down the middle, IN is towards the left."""
+    LINE = {"name": "Gate", "a": [0.5, 0], "b": [0.5, 1]}
+
+    def walk(self, scene, xs, name="carton", step=100):
+        c = v.Counter2D(scene)
+        for i, x in enumerate(xs):
+            c.step([] if x is None else [(1, name, (x - .05, .3, x + .05, .5))], i * step)
+        c.finish()
+        return c
+
+    def total(self, c):
+        return sum(c.counts[0]["IN"].values()), sum(c.counts[0]["OUT"].values())
+
+    def test_directions(self):
+        right = [.2, .3, .4, .6, .7]
+        self.assertEqual(self.total(self.walk({"lines": [self.LINE]}, right)), (0, 1))
+        self.assertEqual(self.total(self.walk({"lines": [self.LINE]}, right[::-1])), (1, 0))
+
+    def test_jitter_on_the_line_counts_once(self):
+        self.assertEqual(sum(self.total(self.walk({"lines": [self.LINE]}, [.3, .4, .45, .51, .49, .51, .49, .51, .6]))), 1)
+
+    def test_only_the_chosen_object(self):
+        line = dict(self.LINE, object="pallet")
+        self.assertEqual(self.total(self.walk({"lines": [line]}, [.2, .3, .4, .6])), (0, 0))
+
+    def test_zone_stay_uses_video_time(self):
+        zone = {"name": "Dock", "points": [[.4, 0], [.9, 0], [.9, 1], [.4, 1]]}
+        c = self.walk({"zones": [zone]}, [.1, .2] + [.6] * 30 + [.1] * 15)
+        self.assertEqual(c.stays, [[3.0]])
+        self.assertEqual([e[5] for e in c.events], ["enter", "leave after 3.0 s"])
+        self.assertEqual(self.walk({"zones": [zone]}, [.1, .2] + [.6] * 30 + [None] * 60).stays, [[2.9]])
+
+    def test_summary_compares_with_your_count(self):
+        scene = {"lines": [dict(self.LINE, expect_in=0, expect_out=2)]}
+        text, ok = v.summary("a.mp4", scene, self.walk(scene, [.2, .3, .4, .6]), 1)
+        self.assertFalse(ok)
+        self.assertIn("IN  0   CORRECT", text)
+        self.assertIn("OUT 1  (carton 1)   WRONG: you counted 2", text)
+
+    def test_clock(self):
+        self.assertEqual([v.clock(0), v.clock(59960), v.clock(125300)], ["0:00.0", "1:00.0", "2:05.3"])
+
+    def test_frames_follow_video_time(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = str(Path(d) / "a.mp4")
+            w = cv2.VideoWriter(f, cv2.VideoWriter_fourcc(*"mp4v"), 30, (64, 48))
+            for _ in range(90):
+                w.write(np.zeros((48, 64, 3), np.uint8))
+            w.release()
+            times = [ms for ms, _ in v.read(f, 10)]
+        self.assertTrue(29 <= len(times) <= 31, len(times))
+        self.assertAlmostEqual(times[-1], 2900, delta=70)
 
 
 class SpeedTest(unittest.TestCase):

@@ -5,6 +5,7 @@
 #   bash server.sh setup     install everything into ~/depot-training (once, no administrator rights)
 #   bash server.sh label     let the AI draw the first boxes on what is in ~/depot-training/raw
 #   bash server.sh train     train on the reviewed photos, in the background
+#   bash server.sh video     count objects in the clips in ~/depot-training/videos and compare with your count
 #   bash server.sh status    how far is the training?
 #   bash server.sh stop      stop the training
 #
@@ -62,7 +63,7 @@ check() {
 
 setup() {
   command -v git >/dev/null || die "git is missing (Ubuntu: sudo apt install git)"
-  mkdir -p "$WORK/raw" "$WORK/reviewed" "$RUN" "$YOLO_CONFIG_DIR"; chmod 700 "$WORK"
+  mkdir -p "$WORK/raw" "$WORK/reviewed" "$WORK/videos" "$RUN" "$YOLO_CONFIG_DIR"; chmod 700 "$WORK"
   rm -f "$SYS/ready"
   if [ ! -x "$SYS/uv" ]; then
     say "1/3 Getting the installer"
@@ -70,7 +71,7 @@ setup() {
   fi
   say "2/3 Installing the AI software (several GB, 5-20 minutes)"
   "$SYS/uv" venv -q --clear --python 3.11 "$SYS/env"
-  "$SYS/uv" pip install -q --python "$PY" -r "$HERE/../tools/requirements-export.txt" pillow-heif
+  "$SYS/uv" pip install -q --python "$PY" -r "$HERE/../tools/requirements-export.txt" pillow-heif lap
   # Servers have no screen libraries; use the OpenCV build that does not need them.
   local v; v="$("$SYS/uv" pip show --python "$PY" opencv-python 2>/dev/null | awk '/^Version/{print $2}')"
   "$SYS/uv" pip uninstall -q --python "$PY" opencv-python opencv-python-headless 2>/dev/null || true
@@ -89,7 +90,7 @@ else:
     print("! The AI software cannot use a GPU here. Send me this line and the output of: bash server.sh check")
 P
   touch "$SYS/ready"
-  cp "$HERE/review.html" "$WORK/"
+  cp "$HERE/review.html" "$HERE/lines.html" "$WORK/"
   [ -z "$WSL" ] || say "To open that folder in Windows: cd $WORK && explorer.exe ."
   say "Ready. Put photos and videos in $WORK/raw, one sub-folder per camera, then run: bash server.sh label"
 }
@@ -117,6 +118,15 @@ train() {
   say "To see how far it is: bash server.sh status"
 }
 
+video() {
+  ready; ! training || die "training is running. Wait for it, or run: bash server.sh stop"
+  mkdir -p "$WORK/videos"; cp "$HERE/lines.html" "$WORK/"
+  [ -n "$(find "$WORK/videos" -maxdepth 1 -type f -print -quit)" ] || die "put a video in $WORK/videos first."
+  "$PY" -c "import lap" 2>/dev/null || "$SYS/uv" pip install -q --python "$PY" lap        # set up before this command existed
+  use_gpu 4000; cd "$RUN"
+  "$PY" "$HERE/video_test.py" "$WORK" "$@"
+}
+
 status() {
   if training; then
     say "Training is running."; tr '\r' '\n' <"$LOG" | grep -E '^ +[0-9]+/[0-9]+ ' | tail -1 | awk '{print "Round " $1 " (it may finish early once it stops improving)"}'
@@ -128,4 +138,4 @@ status() {
 
 stop() { training || { say "No training is running."; return; }; ask "Stop the training? Its progress will be lost."; kill -- "-$(cat "$PID")"; say "Stopped."; }
 
-case "${1:-}" in check|setup|label|train|status|stop) "$1" ;; *) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
+case "${1:-}" in check|setup|label|train|video|status|stop) "$@" ;; *) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
