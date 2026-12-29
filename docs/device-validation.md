@@ -42,6 +42,8 @@ shown in the run title.
 | T30 | ANPR + session | LOADING zone; truck enters, plate is read, truck leaves for 6 s | `SESSION_END` detail ends with `plate=…` | ☐ |
 | T31 | Classes to track | Settings → *Classes to track* → tick `person` → OK → Save | Stats box shows `Filter: only person`; other objects get no box, count or alert; *All classes* restores them; kept after restart | ☐ |
 | T32 | Minimum confidence | Same scene as a false detection; set 40, Save | Stats box shows `keep >= 40%`; objects under 40 % disappear at once; real objects stay | ☐ |
+| T33 | Collect photos | Settings → *Collect training photos* → *New object* → take 3 photos, *Undo* once, *Auto* and walk around, then stand still | Count goes 3 → 2 → up while moving, stops when still; note the size shown (`Saved 1920x…` = high resolution); no events are logged; *Done* resumes detection | ☐ |
+| T34 | Export photos | *Collect training photos* → *Export zip* → Downloads | Zip opens on a PC: one folder per object, photos upright, no boxes on them | ☐ |
 
 ## Testing with video (e.g. iPhone clips)
 

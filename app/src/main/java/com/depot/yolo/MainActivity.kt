@@ -39,6 +39,7 @@ import com.depot.yolo.analytics.Settings
 import com.depot.yolo.analytics.ZoneDef
 import com.depot.yolo.analytics.ZoneType
 import com.depot.yolo.anpr.AnprController
+import com.depot.yolo.collect.CollectionMode
 import com.depot.yolo.data.EventDb
 import com.depot.yolo.data.EventUploader
 import com.depot.yolo.data.Exporter
@@ -77,6 +78,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pipeline: FramePipeline
     private lateinit var cameraSource: CameraFrameSource
     private lateinit var anpr: AnprController
+    private lateinit var collect: CollectionMode
 
     // Persistence / services.
     private lateinit var store: ConfigStore
@@ -132,6 +134,9 @@ class MainActivity : AppCompatActivity() {
                 pickLabels.launch(arrayOf("*/*"))
             }
         }
+
+    private val saveTrainingZip =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri -> if (uri != null) collect.exportTo(uri) }
 
     private val pickBenchmarkVideo =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) runDecoderBenchmark(uri) }
@@ -249,10 +254,18 @@ class MainActivity : AppCompatActivity() {
         pipeline = FramePipeline({ detector ?: createDetector() }, tracker, reid, engine, ::currentFilter) { settings.reid }
         cameraSource = CameraFrameSource(this, binding.previewView, cameraExecutor)
         anpr = AnprController(cameraSource, cameraExecutor, ::onPlate)
+        collect = CollectionMode(this, cameraSource, binding.root, ioExecutor,
+            onChanged = { active ->
+                if (active) runOnUiThread { stopDrawing(); binding.statsText.text = "Detection and counting are paused"; binding.countsText.text = "" }
+                restartTracking()
+                startCamera()
+            },
+            askExportTarget = { name -> saveTrainingZip.launch(name) })
 
         lines = store.loadLines(); zones = store.loadZones(); settings = store.loadSettings()
         applyConfig()
         setupButtons()
+        savedInstanceState?.getString(KEY_COLLECT)?.let { collect.resume(it) }     // tablet was rotated
         if (savedInstanceState == null) checkForUpdate(quiet = true)
         binding.statsText.setOnClickListener { showModels() }
         // Benchmark aid: long-press the stats box to switch between bulk and the original per-float
@@ -269,6 +282,11 @@ class MainActivity : AppCompatActivity() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         ) startCamera() else permissionLauncher.launch(Manifest.permission.CAMERA)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_COLLECT, collect.folder)
     }
 
     override fun onDestroy() {
@@ -344,7 +362,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Starts the live camera as the frame source (CameraX setup lives in CameraFrameSource). */
     private fun startCamera() {
-        cameraSource.photosEnabled = settings.anpr
+        cameraSource.photosEnabled = settings.anpr || collect.folder != null
         cameraSource.start(::onFrame)
     }
 
@@ -353,6 +371,11 @@ class MainActivity : AppCompatActivity() {
      * Runs the pipeline (detect -> track -> analytics) and then the UI/storage side effects.
      */
     private fun onFrame(frame: Frame) {
+        if (collect.onFrame(frame)) {      // collecting training photos: detection and counting are paused
+            binding.overlay.plates = emptyMap()
+            binding.overlay.update(emptyList(), frame.bitmap.width, frame.bitmap.height)
+            return
+        }
         // The detector is created lazily on this (analysis) thread by the pipeline's provider: the
         // TFLite GPU delegate must be created and used on the same thread.
         val result = try {
@@ -711,6 +734,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSettings() {
         val s = settings
+        var dialog: AlertDialog? = null
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(8)) }
         fun field(label: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT): EditText {
             form.addView(TextView(this).apply { text = label; textSize = 12f })
@@ -740,6 +764,10 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { checkForUpdate(quiet = false) }
         })
         form.addView(android.widget.Button(this).apply {
+            text = "Collect training photos"
+            setOnClickListener { dialog?.dismiss(); collect.choose() }
+        })
+        form.addView(android.widget.Button(this).apply {
             text = "Choose detection model"
             setOnClickListener { showModels() }
         })
@@ -760,7 +788,7 @@ class MainActivity : AppCompatActivity() {
                 if (wasActive) switchModel(ModelCatalog.default)
             }
         })
-        AlertDialog.Builder(this).setTitle("Settings").setView(ScrollView(this).apply { addView(form, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) })
+        dialog = AlertDialog.Builder(this).setTitle("Settings").setView(ScrollView(this).apply { addView(form, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) })
             .setPositiveButton("Save") { _, _ ->
                 settings = settings.copy(
                     deviceName = device.text.toString().trim().ifEmpty { "tablet-1" },
@@ -803,5 +831,5 @@ class MainActivity : AppCompatActivity() {
     private fun fmtTime(ts: Long) = SimpleDateFormat("dd MMM HH:mm", Locale.US).format(Date(ts))
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    companion object { private const val TAG = "DepotYolo" }
+    companion object { private const val TAG = "DepotYolo"; private const val KEY_COLLECT = "collect" }
 }

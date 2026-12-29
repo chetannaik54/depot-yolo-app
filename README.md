@@ -14,6 +14,13 @@ CI publishes each build to the `latest-build` release. This needs the repository
 PKCS12 keystore, alias `depot`). Keep a private backup: without that key installed apps cannot be updated, and
 anyone who has it can sign an APK your tablet would accept. If the repository becomes private, in-app updates stop working.
 
+## Collecting training photos
+
+Settings → *Collect training photos*: pick or name an object, then *Photo*, or *Auto* while walking around it (a photo is
+taken when the view changes). Detection, counting and alerts are paused. Photos are saved without boxes, one folder per
+object, in the app's private storage; *Export zip* saves them where you choose. Uninstalling the app deletes them.
+Use *Background* for places without any object. Keep the photos out of this public repository.
+
 ## Validation status (read this first)
 
 What "working" means in this README. Nothing is called working because it compiles.
