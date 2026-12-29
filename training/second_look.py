@@ -18,7 +18,7 @@ def ask(picture, kind, detail, model, url=URL, timeout=120):
     """("agrees" / "doubts" / "unsure", one sentence)"""
     prompt = (f"This is a picture from a warehouse camera. A detector drew the boxes and labels and reported: {detail}. "
               f"The detector is sometimes wrong, so judge only what you see. {ASK[kind]} "
-              "Answer 'unsure' if it is too dark, small or hidden to tell. Give the reason in one short sentence.")
+              "Answer 'no' if what was reported is clearly not in the picture. Answer 'unsure' only if it is too dark, small or hidden to tell. Give the reason in one short sentence.")
     schema = {"type": "object", "properties": {"reason": {"type": "string"}, "answer": {"type": "string", "enum": ["yes", "no", "unsure"]}}, "required": ["reason", "answer"]}
     body = {"model": model, "stream": False, "think": False, "format": schema, "options": {"temperature": 0, "num_predict": 300, "num_ctx": 4096}, "keep_alive": "10m",
             "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(picture).decode()]}]}

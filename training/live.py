@@ -62,7 +62,7 @@ SETTINGS = {
     "blur_people": ("yes", "Blur the upper part of every detected person in saved pictures: yes or no"),
     "keep_days": (30, "Events and pictures older than this are deleted"),
     "keep_gb": (10.0, "The oldest pictures are deleted when they take more space than this"),
-    "second_look": ("", "A second AI checks alert pictures. Fill in: qwen3-vl:4b   (first run: bash training/server.sh second-look)"),
+    "second_look": ("", "A second AI checks alert pictures. Fill in: qwen3-vl:4b-instruct   (first run: bash training/server.sh second-look)"),
     "device": ("laptop-1", "Name of this computer in your own system"),
     "server": ("", "Send events (no pictures) to your own system, for example: https://your-host/api/vision/events"),
     "token": ("", "The API token of that system"),

@@ -281,11 +281,11 @@ live() {
   done
 }
 
-OLLAMA="$SYS/ollama"; MIND="${DEPOT_MIND:-qwen3-vl:4b}"
+OLLAMA="$SYS/ollama"; MIND="${DEPOT_MIND:-qwen3-vl:4b-instruct}"
 second_start() {   # only reachable from this computer
   curl -s -m 3 http://127.0.0.1:11434/api/version >/dev/null && return
   [ -x "$OLLAMA/bin/ollama" ] || die "second_look is on, but not installed. Run: bash server.sh second-look"
-  OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS="$OLLAMA/models" OLLAMA_NUM_PARALLEL=1 nohup setsid "$OLLAMA/bin/ollama" serve >"$SYS/ollama.log" 2>&1 </dev/null 8>&- &
+  OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS="$OLLAMA/models" OLLAMA_NUM_PARALLEL=1 OLLAMA_NO_CLOUD=1 nohup setsid "$OLLAMA/bin/ollama" serve >"$SYS/ollama.log" 2>&1 </dev/null 8>&- &
   local i; for i in $(seq 1 30); do curl -s -m 2 http://127.0.0.1:11434/api/version >/dev/null && return; sleep 1; done
   tail -5 "$SYS/ollama.log"; die "the second AI did not start, see above."
 }
