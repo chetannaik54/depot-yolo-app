@@ -11,6 +11,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent))
 import pipeline as p
 import speed_test
+import tag_reader as tr
 import video_test as v
 
 BOX = (10, 10, 110, 110)
@@ -190,6 +191,51 @@ class VideoCounting(unittest.TestCase):
             times = [ms for ms, _ in v.read(f, 10)]
         self.assertTrue(29 <= len(times) <= 31, len(times))
         self.assertAlmostEqual(times[-1], 2900, delta=70)
+
+
+class ReelTags(unittest.TestCase):
+    ROWS = [("BF", "18"), ("GSM", "120"), ("SIZE", "1650"), ("KCS", "812"), ("LENGTH", "4,100.00"), ("SHADE", "NATURAL"), ("GRADE", "AG"),
+            ("BEELNO", "B301777"), ("DoeumentDate", "03-12-2026"), ("MILLNAME", "EXAMPLE"), ("MILLNO.", "363111")]
+    WANT = {"bf": 18, "gsm": 120, "size_mm": 1650, "kgs": 812, "length_m": 4100, "shade": "NATURAL", "grade": "AG", "reel_no": "B301777",
+            "date": "2026-12-03", "mill": "EXAMPLE", "mill_no": "363111"}
+
+    def lines(self, rows=None, degrees=0, lift=0, x0=0):
+        a = np.radians(degrees)
+        turn = np.array([[np.cos(a), np.sin(a)], [-np.sin(a), np.cos(a)]])
+        box = lambda x, y, w: (np.array([[x, y], [x + w, y], [x + w, y + 20], [x, y + 20]], float) + [x0, 0]) @ turn
+        return [q for i, (k, v) in enumerate(rows or self.ROWS) for q in ((k, .9, box(0, i * 32, 90)), (v, .9, box(300, i * 32 - lift, 70)))]
+
+    def test_misspelt_names_and_tilt(self):
+        for degrees in (0, 12, -15):
+            (fields, _, _), = tr.parse(self.lines(degrees=degrees))
+            self.assertEqual(fields, self.WANT)
+
+    def test_values_that_bend_upwards_stay_on_their_line(self):
+        (fields, _, _), = tr.parse(self.lines(lift=14))
+        self.assertEqual(fields, self.WANT)
+
+    def test_two_tags_side_by_side(self):
+        other = [(k, {"BEELNO": "C410002", "KCS": "550"}.get(k, val)) for k, val in self.ROWS]
+        got = tr.parse(self.lines() + self.lines(other, x0=700))
+        self.assertEqual([(t[0]["reel_no"], t[0]["kgs"]) for t in got], [("B301777", 812), ("C410002", 550)])
+
+    def test_name_and_value_in_one_line(self):
+        self.assertEqual(tr.label_of("REEL NO. B301777"), ("reel_no", "B301777"))
+        self.assertEqual(tr.label_of("NATURAL"), (None, ""))
+
+    def test_status_needs_matching_weight_and_two_equal_reads(self):
+        self.assertEqual(tr.combine([self.WANT, self.WANT])[1], [])
+        self.assertEqual(tr.combine([self.WANT])[1], ["reel number uncertain"])
+        wrong = dict(self.WANT, kgs=594)
+        self.assertEqual(tr.combine([wrong, wrong])[1], ["weight does not match GSM x size x length"])
+        self.assertEqual(tr.combine([wrong, wrong, self.WANT])[0]["kgs"], 812)
+        self.assertEqual(tr.combine([dict(self.WANT, reel_no="B301777"), dict(self.WANT, reel_no="8301777")])[1], ["reel number uncertain"])
+
+    def test_same_tag_misread_is_not_a_second_reel(self):
+        pic = np.zeros((5, 5, 3), np.uint8)
+        a, b = [self.WANT] * 3, [dict(self.WANT, reel_no="8301777")]
+        self.assertEqual(len(tr.group([(a, pic, "1"), (b, pic, "2")])), 1)
+        self.assertEqual(len(tr.group([(a, pic, "1"), ([dict(b[0], kgs=700.0)], pic, "2")])), 2)
 
 
 class SpeedTest(unittest.TestCase):

@@ -7,6 +7,7 @@
 #   bash server.sh label again   the same, replacing AI boxes that you have not reviewed
 #   bash server.sh train     train on the reviewed photos, in the background
 #   bash server.sh video     count objects in the clips in ~/depot-training/videos and compare with your count
+#   bash server.sh tags      read the reel tags on the photos in ~/depot-training/tags   (tags raw: search raw instead)
 #   bash server.sh status    how far is the training?
 #   bash server.sh stop      stop the training
 #
@@ -64,7 +65,7 @@ check() {
 
 setup() {
   command -v git >/dev/null || die "git is missing (Ubuntu: sudo apt install git)"
-  mkdir -p "$WORK/raw" "$WORK/reviewed" "$WORK/videos" "$RUN" "$YOLO_CONFIG_DIR"; chmod 700 "$WORK"
+  mkdir -p "$WORK/raw" "$WORK/reviewed" "$WORK/videos" "$WORK/tags" "$RUN" "$YOLO_CONFIG_DIR"; chmod 700 "$WORK"
   rm -f "$SYS/ready"
   if [ ! -x "$SYS/uv" ]; then
     say "1/3 Getting the installer"
@@ -129,6 +130,14 @@ video() {
   "$PY" "$HERE/video_test.py" "$WORK" "$@"
 }
 
+tags() {
+  ready; mkdir -p "$WORK/tags"
+  "$PY" -c "import rapidocr_onnxruntime" 2>/dev/null || { say "Installing the text reader (once, 20 MB)"
+    "$SYS/uv" pip install -q --python "$PY" --no-deps rapidocr-onnxruntime==1.4.4          # its own OpenCV needs a screen
+    "$SYS/uv" pip install -q --python "$PY" pyclipper shapely six pyyaml tqdm pillow; }
+  "$PY" "$HERE/tag_reader.py" "$WORK" "$@"
+}
+
 status() {
   if training; then
     say "Training is running."; tr '\r' '\n' <"$LOG" | grep -E '^ +[0-9]+/[0-9]+ ' | tail -1 | awk '{print "Round " $1 " (it may finish early once it stops improving)"}'
@@ -140,4 +149,4 @@ status() {
 
 stop() { training || { say "No training is running."; return; }; ask "Stop the training? Its progress will be lost."; kill -- "-$(cat "$PID")"; say "Stopped."; }
 
-case "${1:-}" in check|setup|label|train|video|status|stop) "$@" ;; *) sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
+case "${1:-}" in check|setup|label|train|video|tags|status|stop) "$@" ;; *) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
