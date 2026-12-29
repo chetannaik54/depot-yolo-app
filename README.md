@@ -31,7 +31,8 @@ Phase 1 work plan: [`docs/PHASE1.md`](docs/PHASE1.md). Pipeline profiling: [`doc
 
 | Area | What it does |
 |---|---|
-| Detection | YOLOv8 (TFLite), letterbox preprocessing, GPU delegate with verified CPU fallback, NMS |
+| Models | Pick YOLOv8n, YOLO11n, YOLO26n, YOLO26s (320px) or YOLO26n 640px, or your imported model, without restarting. The picker shows the speed each reached on this device. **Compiles** (exports verified on a PC; switching not yet run on the tablet) |
+| Detection | YOLO (TFLite), letterbox preprocessing, GPU delegate with verified CPU fallback, NMS |
 | Tracking | ByteTrack (Kalman + Hungarian, two-stage association), class-aware, 4 s occlusion memory, duplicate pruning |
 | Live class count | Top-right box shows what is visible now, per class (e.g. `LIVE  keyboard 2 · person 1`), smoothed over 5 frames. Counts tracked objects only. **Compiles + Unit** (not yet seen on the tablet) |
 | Counting lines | Draw a line on the live view; counts IN/OUT per class, per-track debounce (no double counts) |
@@ -56,36 +57,36 @@ Bottom bar:
 - **Counts**: running totals; *Correct…* adds a signed manual adjustment (logged); *New shift* restarts counting.
 - **Events**: latest 100 events; rows with 📷 open the snapshot.
 - **Export**: CSV (all history), PDF / JSON (current shift).
-- **Settings**: device name, server URL + token, class names for vehicles / forklifts / people (must match `labels.txt`), dwell and idle thresholds, custom model import.
+- **Settings**: device name, server URL + token, class names for vehicles / forklifts / people (must match `labels.txt`), dwell and idle thresholds, model choice, custom model import.
+- **Stats box** (top left): tap to change model; long-press for the conversion benchmark.
 
 Everything that is not a person, vehicle or forklift counts as an **inventory item**.
 
 ### Important: model classes
 
-The built-in model is COCO (80 everyday classes: person, truck, bottle…). It has **no "paper reel" or
-"gunny bag" class**. For reel/bag counting, train a custom YOLOv8 model on your own labelled
+All built-in models are COCO (80 everyday classes: person, truck, bottle…). They have **no "paper reel" or
+"gunny bag" class**. For reel/bag counting, train a custom YOLO model on your own labelled
 warehouse images, export it (below), and import it in Settings → *Import custom model*. Set
 the forklift/vehicle class names in Settings to match your labels.
 
 ## Model export (once, done automatically in CI)
 
 ```bash
-# torch==2.5.1 + the pins below: newer torch/ultralytics break the TFLite export
-# (see .github/workflows/build-apk.yml for the exact, working install sequence)
-pip install "ultralytics==8.3.100" "tensorflow==2.19.0" "tf_keras==2.19.0" "numpy<2" \
-  "onnx==1.17.0" "onnxruntime==1.20.1" onnxslim sng4onnx onnx_graphsurgeon "onnx2tf==1.26.3" ai-edge-litert
-yolo export model=yolov8n.pt format=tflite imgsz=320
-cp yolov8n_saved_model/yolov8n_float32.tflite app/src/main/assets/yolov8n.tflite
+pip install -r tools/requirements-export.txt        # Python 3.11; versions are pinned for a reason
+python tools/export_models.py app/src/main/assets   # exports and verifies all bundled models
 ```
 
-- `imgsz=320` is the default (640 gave ~2 fps on a tablet CPU). Use 416/480 if small objects are missed.
-- For a custom model, export the same way and import the `.tflite` plus a `labels.txt` (one class per line, training order).
+- YOLOv8n 320 stays the default. To add or remove a model, edit `tools/export_models.py` and `ModelCatalog.kt`.
+- YOLO26 is exported with its classic head (`[1, 84, N]`), not its NMS-free `[1, 300, 6]` head, whose extra ops
+  suit the GPU delegate poorly. **A custom YOLO26 model must be exported the same way**; the app rejects `[1, 300, 6]`.
+- For a custom model, import the `.tflite` plus a `labels.txt` (one class per line, training order).
+- Ultralytics YOLO code and weights are AGPL-3.0; a closed-source commercial product needs their Enterprise licence.
 - The model file is git-ignored (`*.tflite`).
 
 ## Build
 
 CI builds on every push. Locally: open in Android Studio (JDK 17, minSdk 24), add the model to
-`app/src/main/assets/yolov8n.tflite`, Run. Unit tests: `./gradlew testDebugUnitTest`.
+`app/src/main/assets/` (see above), Run. Unit tests: `./gradlew testDebugUnitTest`.
 
 ## Structure
 

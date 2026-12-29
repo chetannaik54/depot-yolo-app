@@ -89,6 +89,10 @@ class MainActivity : AppCompatActivity() {
     private var frameCount = 0
     private var detectorNote = ""
     private var tone: ToneGenerator? = null
+    @Volatile private var activeModel: ModelSpec = ModelCatalog.default
+    /** Model id -> last measured speed on this device (written on the analysis thread, read by the picker). */
+    private val measured = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val bundledAssets: Set<String> by lazy { assets.list("")?.toSet() ?: emptySet() }
     private var lastBeepMs = 0L
 
     private val customDir get() = File(filesDir, "custom")
@@ -107,6 +111,8 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
                 copyUri(uri, File(customDir, "labels.txt"))
+                settings = settings.copy(modelId = ModelCatalog.CUSTOM_ID)
+                saveConfig()
                 Toast.makeText(this, "Custom model imported - restarting", Toast.LENGTH_SHORT).show()
                 recreate()
             }
@@ -144,6 +150,7 @@ class MainActivity : AppCompatActivity() {
         lines = store.loadLines(); zones = store.loadZones(); settings = store.loadSettings()
         applyConfig()
         setupButtons()
+        binding.statsText.setOnClickListener { showModels() }
         // Benchmark aid: long-press the stats box to switch between bulk and the original per-float
         // conversion (identical model input) and compare the lb.* timings on the same scene.
         binding.statsText.setOnLongClickListener {
@@ -249,9 +256,11 @@ class MainActivity : AppCompatActivity() {
             lastUiMs = uiNow
             val counts = formatCounts(db.counts(s.countsSince))
             val threadTxt = if (det.threadName == pipeline.threadName) "thread ok" else "THREAD MISMATCH"
+            measured[activeModel.id] = "${"%.1f".format(perf.fps())} fps, model ${det.lastInferMs} ms, ${det.backend.take(3)}"
             val stats = "${tracks.size} tracked · ${"%.1f".format(perf.fps())} fps · ${ms} ms\n" +
+                "${activeModel.title} (tap to change)\n" +
                 "${det.backend} · ${det.inputW}px · model ${det.lastInferMs} ms" +
-                (if (det.usingCustomModel) " · custom" else "") + " · $threadTxt" +
+                " · $threadTxt" +
                 " · conv:${if (det.legacyConversion) "LEGACY" else "bulk"}\n" +
                 perf.stageSummary() + "\n" +
                 perf.summary() + "\n" + uploader.lastStatus + detectorNote
@@ -291,28 +300,64 @@ class MainActivity : AppCompatActivity() {
 
     private val hideBanner = Runnable { binding.alertBanner.visibility = View.GONE }
 
+    private fun hasCustomModel() = File(customDir, "model.tflite").exists() && File(customDir, "labels.txt").exists()
+
+    private fun currentModel() = ModelCatalog.resolve(settings.modelId, bundledAssets, hasCustomModel())
+
+    private fun openModel(spec: ModelSpec): YoloDetector =
+        if (spec.asset == null) YoloDetector(
+            this, customModel = File(customDir, "model.tflite"), customLabels = File(customDir, "labels.txt"),
+        ) else YoloDetector(this, modelFile = spec.asset)
+
+    /** Loads the chosen model on the calling (analysis) thread; falls back to the default one. */
     private fun createDetector(): YoloDetector? {
         if (detectorFailed) return null
-        val model = File(customDir, "model.tflite")
-        val labels = File(customDir, "labels.txt")
-        if (model.exists() && labels.exists()) {
+        val wanted = currentModel()
+        detectorNote = ""
+        for (spec in listOf(wanted, ModelCatalog.default).distinct()) {
             try {
-                return YoloDetector(this, customModel = model, customLabels = labels).also { detector = it }
+                return openModel(spec).also { detector = it; activeModel = spec }
             } catch (e: Throwable) {
-                Log.e(TAG, "Custom model failed, using built-in", e)
-                detectorNote = "\nCustom model failed (${e.message}); using built-in"
+                Log.e(TAG, "Failed to load ${spec.id}", e)
+                detectorNote = "\n${spec.title} failed (${e.message}); using ${ModelCatalog.default.title}"
+                if (spec == ModelCatalog.default) {
+                    detectorFailed = true
+                    runOnUiThread {
+                        binding.statsText.text = "Model error: ${e.message}\nPlace ${spec.asset} in app/src/main/assets/"
+                    }
+                }
             }
         }
-        return try {
-            YoloDetector(this).also { detector = it }
-        } catch (e: Throwable) {
-            Log.e(TAG, "Failed to load model", e)
-            detectorFailed = true
-            runOnUiThread {
-                binding.statsText.text = "Model error: ${e.message}\nPlace yolov8n.tflite in app/src/main/assets/"
-            }
-            null
+        return null
+    }
+
+    /** Switches model without restarting. The swap runs on the analysis thread, between frames. */
+    private fun switchModel(spec: ModelSpec) {
+        settings = settings.copy(modelId = spec.id)
+        saveConfig()
+        Toast.makeText(this, "Loading ${spec.title}…", Toast.LENGTH_SHORT).show()
+        cameraExecutor.execute {
+            // GPU delegate: closed and re-created on the thread that owns it.
+            runCatching { detector?.close() }.onFailure { Log.w(TAG, "Closing old model failed", it) }
+            detector = null
+            detectorFailed = false
+            // Tracks from another model (maybe other classes) must not carry over.
+            pipeline.reset()
+            liveCounter.reset()
+            perf.reset()
         }
+    }
+
+    /** Model picker, with the speed each model reached on this device since the app was opened. */
+    private fun showModels() {
+        val models = ModelCatalog.available(bundledAssets, hasCustomModel())
+        val current = models.indexOf(currentModel())
+        val rows = models.map { m -> m.title + " – " + m.hint + (measured[m.id]?.let { "\n    $it" } ?: "") }
+        AlertDialog.Builder(this).setTitle("Detection model")
+            .setSingleChoiceItems(rows.toTypedArray(), current) { dialog, i ->
+                dialog.dismiss()
+                if (i != current) switchModel(models[i])
+            }.setNegativeButton("Close", null).show()
     }
 
     // ---- UI: buttons and dialogs (main thread) --------------------------------------------
@@ -516,13 +561,20 @@ class MainActivity : AppCompatActivity() {
             text = "Everything that is not a vehicle, forklift or person is counted as an inventory item."; textSize = 11f
         })
         form.addView(android.widget.Button(this).apply {
+            text = "Choose detection model"
+            setOnClickListener { showModels() }
+        })
+        form.addView(android.widget.Button(this).apply {
             text = "Import custom model (.tflite + labels.txt)"
             setOnClickListener { pickModel.launch(arrayOf("*/*")) }
         })
         form.addView(android.widget.Button(this).apply {
-            text = "Use built-in model"
+            text = "Delete custom model"
             setOnClickListener {
-                customDir.deleteRecursively(); Toast.makeText(this@MainActivity, "Restarting with built-in model", Toast.LENGTH_SHORT).show(); recreate()
+                val wasActive = currentModel() == ModelCatalog.custom
+                customDir.deleteRecursively()
+                Toast.makeText(this@MainActivity, "Custom model deleted", Toast.LENGTH_SHORT).show()
+                if (wasActive) switchModel(ModelCatalog.default)
             }
         })
         AlertDialog.Builder(this).setTitle("Settings").setView(ScrollView(this).apply { addView(form, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) })

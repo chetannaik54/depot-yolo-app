@@ -21,6 +21,8 @@ data class Settings(
     val heatmap: Boolean = false,
     /** Counts are summed from events newer than this (set by "new shift"). */
     val countsSince: Long = 0L,
+    /** Chosen detection model (ModelCatalog id); empty = never chosen. */
+    val modelId: String = "",
 ) {
     /** Anything that is not a person, vehicle or forklift counts as an inventory item. */
     fun isItem(label: String) =

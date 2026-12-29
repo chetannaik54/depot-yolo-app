@@ -25,8 +25,9 @@ import kotlin.math.min
 private const val TAG = "YoloDetector"
 
 /**
- * YOLOv8/YOLO11 (COCO, detection head) TFLite wrapper.
- * Expects model output [1, 4+numClasses, numAnchors] (Ultralytics export default).
+ * YOLOv8 / YOLO11 / YOLO26 (detection head) TFLite wrapper.
+ * Expects model output [1, 4+numClasses, numAnchors]: the Ultralytics default for v8/11, and YOLO26
+ * exported without its one-to-one head (see tools/export_models.py).
  */
 class YoloDetector(
     context: Context,
@@ -147,6 +148,9 @@ class YoloDetector(
         channelsFirst = outShape[1] < outShape[2]
         numChannels = if (channelsFirst) outShape[1] else outShape[2]
         numAnchors = if (channelsFirst) outShape[2] else outShape[1]
+        require(outShape[1] != 300 || outShape[2] != 6) {
+            "end-to-end [1,300,6] export not supported; export with tools/export_models.py"
+        }
         require(numChannels - 4 == labels.size) {
             "Model has ${numChannels - 4} classes but labels.txt has ${labels.size}"
         }

@@ -39,6 +39,9 @@ class PerfMonitor(private val ctx: Context) {
     /** Asks for the smoothed stage values to restart (applied on the camera thread, which owns the map). */
     fun resetStages() { resetRequested = true }
 
+    /** Restarts fps, latency and stage averages (model switched). Camera thread only. */
+    fun reset() { fps = 0f; latency = 0f; lastFrame = 0L; stages.clear() }
+
     /** e.g. "toBitmap 8.1 · rotate 3.0 · prep 4.2 · model 16.0 (ms)". Camera thread only. */
     fun stageSummary(): String =
         stages.entries.joinToString(" · ") { "${it.key} ${"%.1f".format(it.value)}" } + " (ms)"

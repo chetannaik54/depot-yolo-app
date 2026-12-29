@@ -1,0 +1,16 @@
+# Pinned: newer Ultralytics exports TFLite via litert-torch (crashed: "duplicate registrations for
+# aten.miopen_batch_norm.default") and newer PyTorch needs onnxscript. 8.4.0 is the first release line
+# with YOLO26 and still uses onnx2tf; its yolov8n export is identical to the earlier 8.3.100 one.
+torch==2.5.1
+torchvision==0.20.1
+ultralytics==8.4.0
+tensorflow==2.19.0
+tf_keras==2.19.0
+numpy<2
+onnx==1.17.0
+onnxruntime==1.20.1
+onnxslim
+sng4onnx
+onnx_graphsurgeon
+onnx2tf==1.26.3
+ai-edge-litert
