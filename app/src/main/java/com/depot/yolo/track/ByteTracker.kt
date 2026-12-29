@@ -19,9 +19,9 @@ import kotlin.math.min
  *  - Duplicate tracks (a lost track overlapping a live one) are pruned, keeping the older.
  */
 class ByteTracker(
-    private val highThresh: Float = 0.5f,       // detections >= this are "high"
+    private var highThresh: Float = 0.5f,       // detections >= this are "high"
     private val lowThresh: Float = 0.1f,        // detections below this are discarded
-    private val newTrackThresh: Float = 0.6f,   // min score to start a new track
+    private var newTrackThresh: Float = 0.6f,   // min score to start a new track
     private val matchThresh: Float = 0.8f,      // max (1-IoU) for first association
     private val maxLostMs: Long = 4000,        // keep lost tracks this long before dropping
     private val classAware: Boolean = true,
@@ -77,6 +77,15 @@ class ByteTracker(
     private var nextId = 1
     private var tracked = LinkedHashSet<Track>()
     private var lost = LinkedHashSet<Track>()
+
+    /**
+     * Sets how sure the model must be once before an object is tracked. "High" detections start 10 points lower,
+     * as in the defaults (60 % / 50 %). Call from the thread that calls [update].
+     */
+    fun setStartPercent(percent: Int) {
+        newTrackThresh = percent / 100f
+        highThresh = (percent - 10) / 100f
+    }
 
     fun reset() { frame = 0; nextId = 1; tracked = LinkedHashSet(); lost = LinkedHashSet() }
 

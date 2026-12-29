@@ -14,3 +14,7 @@ sng4onnx
 onnx_graphsurgeon
 onnx2tf==1.26.3
 ai-edge-litert
+# Text encoder for the typed-words model
+ftfy
+regex
+clip @ git+https://github.com/ultralytics/CLIP.git

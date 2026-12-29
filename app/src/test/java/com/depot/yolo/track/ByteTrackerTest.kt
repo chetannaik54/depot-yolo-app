@@ -105,4 +105,14 @@ class ByteTrackerTest {
         }) { o -> if (o.map { it.trackId }.toSet().size != o.size) dup = true }
         assertTrue("duplicate track ids in one frame", !dup)
     }
+
+    @Test fun startConfidenceIsAdjustablePerModel() {
+        fun tracked(score: Float, percent: Int?): Boolean {
+            val t = ByteTracker(); percent?.let { t.setStartPercent(it) }; var any = false
+            feed(t, 0, 10, { listOf(det(0.5f, 0.5f, score = score)) }) { o -> if (o.isNotEmpty()) any = true }
+            return any
+        }
+        assertTrue(!tracked(0.53f, null)); assertTrue(!tracked(0.53f, 60)); assertTrue(tracked(0.61f, 60))
+        assertTrue(tracked(0.53f, 40)); assertTrue(!tracked(0.36f, 40))
+    }
 }

@@ -33,6 +33,11 @@ class ModelCatalogTest {
         assertEquals("custom", ModelCatalog.available(some, true).last().id)
     }
 
+    @Test fun onlyTheTypedWordsModelDiffersFromTheDefaults() {
+        val odd = ModelCatalog.builtIn.filter { it.labels != "labels.txt" || it.startPercent != 60 }
+        assertEquals(listOf("yoloe26n-words"), odd.map { it.id })
+    }
+
     @Test fun idsAndAssetsAreUnique() {
         assertEquals(ModelCatalog.builtIn.size, ModelCatalog.builtIn.map { it.id }.toSet().size)
         assertEquals(ModelCatalog.builtIn.size, all.size)

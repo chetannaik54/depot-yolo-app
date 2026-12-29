@@ -474,7 +474,7 @@ class MainActivity : AppCompatActivity() {
     private fun openModel(spec: ModelSpec): YoloDetector =
         if (spec.asset == null) YoloDetector(
             this, customModel = File(customDir, "model.tflite"), customLabels = File(customDir, "labels.txt"),
-        ) else YoloDetector(this, modelFile = spec.asset)
+        ) else YoloDetector(this, modelFile = spec.asset, labelFile = spec.labels)
 
     /** Loads the chosen model on the calling (analysis) thread; falls back to the default one. */
     private fun createDetector(): YoloDetector? {
@@ -483,7 +483,7 @@ class MainActivity : AppCompatActivity() {
         detectorNote = ""
         for (spec in listOf(wanted, ModelCatalog.default).distinct()) {
             try {
-                return openModel(spec).also { detector = it; activeModel = spec }
+                return openModel(spec).also { detector = it; activeModel = spec; tracker.setStartPercent(spec.startPercent) }
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to load ${spec.id}", e)
                 detectorNote = "\n${spec.title} failed (${e.message}); using ${ModelCatalog.default.title}"

@@ -1,11 +1,16 @@
 package com.depot.yolo
 
 /** A detection model the user can pick. [asset] is null for the user-imported model. */
-data class ModelSpec(val id: String, val title: String, val asset: String?, val hint: String)
+data class ModelSpec(
+    val id: String, val title: String, val asset: String?, val hint: String,
+    val labels: String = "labels.txt",
+    /** Confidence (%) an object must reach once before it is tracked. */
+    val startPercent: Int = 60,
+)
 
 /**
- * The models bundled in the APK plus the optional imported one. All bundled models are COCO detectors
- * exported with the classic [1, 4+classes, anchors] output, so they share one decoder and labels.txt.
+ * The models bundled in the APK plus the optional imported one. All are exported with the classic
+ * [1, 4+classes, anchors] output, so they share one decoder. All but the typed-words model are COCO detectors.
  * Keep the assets in sync with tools/export_models.py. Pure Kotlin (unit-tested).
  */
 object ModelCatalog {
@@ -18,6 +23,9 @@ object ModelCatalog {
         ModelSpec("yolo26n-320", "YOLO26n 320", "yolo26n_320.tflite", "nano, latest"),
         ModelSpec("yolo26s-320", "YOLO26s 320", "yolo26s_320.tflite", "small: more accurate, slower"),
         ModelSpec("yolo26n-640", "YOLO26n 640", "yolo26n_640.tflite", "nano, for small/distant objects, slowest"),
+        // Finds the objects listed in tools/words.txt without training. Its scores run lower, so tracks start at 40 %.
+        ModelSpec("yoloe26n-words", "Typed words 640", "yoloe26n_words_640.tflite",
+            "experimental: shoe, paper reel, gunny bag, forklift, person, truck", "labels_words.txt", startPercent = 40),
     )
     val default = builtIn.first()
     val custom = ModelSpec(CUSTOM_ID, "Custom (imported)", null, "your .tflite + labels.txt")

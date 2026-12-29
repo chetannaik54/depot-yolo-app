@@ -1,0 +1,9 @@
+# Objects for the "typed words" model (YOLOE): label shown in the app = phrases the AI looks for.
+# Edit, push, and CI builds the model again. Then update app/src/main/assets/labels_words.txt to match
+# (one label per phrase, same order; the export checks it and prints the right content).
+shoe = shoe
+paper reel = paper reel, large paper roll
+gunny bag = gunny bag, burlap sack, jute sack
+forklift = forklift
+person = person
+truck = truck
