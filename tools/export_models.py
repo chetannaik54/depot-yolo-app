@@ -12,6 +12,7 @@ import os
 import shutil
 import sys
 import tempfile
+import urllib.request
 
 import numpy as np
 import tensorflow as tf
@@ -29,6 +30,8 @@ MODELS = [
 
 
 # "Typed words" model: finds the objects named in words.txt without any training.
+ASSETS = "https://github.com/ultralytics/assets/releases/download/v8.4.0"
+TEXT_ENCODER = "mobileclip2_b.ts"
 WORDS_MODEL = ("yoloe-26n-seg", 640, "yoloe26n_words_640.tflite")
 
 
@@ -55,6 +58,8 @@ def read_words():
 
 
 def words_model(name, phrases):
+    # Ultralytics 8.4.0 does not download this text encoder by itself.
+    urllib.request.urlretrieve(f"{ASSETS}/{TEXT_ENCODER}", TEXT_ENCODER)
     model = YOLOE(f"{name}.pt")
     model.set_classes(phrases, model.get_text_pe(phrases))
     head = model.model.model[-1]
