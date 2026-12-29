@@ -13,6 +13,7 @@
 #   bash server.sh next      prepare the next photos to review, with the model trained so far
 #   bash server.sh video     count objects in the clips in ~/depot-training/videos and compare with your count
 #   bash server.sh tags      read the reel tags on the photos in ~/depot-training/tags   (tags raw: search raw instead)
+#   bash server.sh stock     compare those tags with the stock list (.xlsx or .csv) in ~/depot-training/stock
 #   bash server.sh status    how far is the training?
 #   bash server.sh stop      stop the training
 #
@@ -141,7 +142,7 @@ windows_folder() {   # Desktop or Downloads, wherever Windows keeps it, as a Lin
 auto() {
   ready
   exec 9>"$SYS/auto.lock"; flock -n 9 || die "it is already running in another window."
-  mkdir -p "$WORK/reviewed" "$WORK/tags" "$WORK/videos"; cp "$HERE/review.html" "$HERE/lines.html" "$WORK/"
+  mkdir -p "$WORK/reviewed" "$WORK/tags" "$WORK/stock" "$WORK/videos"; cp "$HERE/review.html" "$HERE/lines.html" "$WORK/"
   training || use_gpu 5000                      # asks its questions now, not in the middle of the night
   unset CUDA_VISIBLE_DEVICES CUDA_DEVICE_ORDER
   export YES=1
@@ -247,6 +248,12 @@ tags() {
   "$PY" "$HERE/tag_reader.py" "$WORK" "$@"
 }
 
+stock() {
+  ready; mkdir -p "$WORK/stock"
+  "$PY" -c "import openpyxl" 2>/dev/null || "$SYS/uv" pip install -q --python "$PY" openpyxl==3.1.5
+  "$PY" "$HERE/stock_check.py" "$WORK"
+}
+
 status() {
   if training; then
     say "Training is running."; tr '\r' '\n' <"$LOG" | grep -E '^ +[0-9]+/[0-9]+ ' | tail -1 | awk '{print "Round " $1 " (it may finish early once it stops improving)"}'
@@ -258,4 +265,4 @@ status() {
 
 stop() { training || { say "No training is running."; return; }; ask "Stop the training? Its progress will be lost."; kill -- "-$(cat "$PID")"; say "Stopped."; }
 
-case "${1:-}" in check|setup|label|train|next|auto|shortcut|connect|send|review|video|tags|status|stop) "$@" ;; *) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
+case "${1:-}" in check|setup|label|train|next|auto|shortcut|connect|send|review|video|tags|stock|status|stop) "$@" ;; *) sed -n '2,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac

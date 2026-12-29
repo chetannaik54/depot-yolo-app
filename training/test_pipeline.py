@@ -1,4 +1,5 @@
 """python -m unittest training/test_pipeline.py   (needs only numpy and opencv)"""
+import datetime as dt
 import os
 import subprocess
 import sys
@@ -15,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import pipeline as p
 import auto
 import speed_test
+import stock_check as sc
 import tag_reader as tr
 import video_test as v
 
@@ -342,6 +344,97 @@ class ReelTags(unittest.TestCase):
         a, b = [self.WANT] * 3, [dict(self.WANT, reel_no="8301777")]
         self.assertEqual(len(tr.group([(a, pic, "1"), (b, pic, "2")])), 1)
         self.assertEqual(len(tr.group([(a, pic, "1"), ([dict(b[0], kgs=700.0)], pic, "2")])), 2)
+
+
+class StockCheck(unittest.TestCase):
+    TODAY = dt.date(2026, 12, 29)
+
+    def tag(self, no, **kw):
+        return {"reel_no": no, "kgs": 812.0, "gsm": 120.0, "size": 1650.0, "bf": 18.0, "date": dt.date(2026, 12, 3), "sure": True, "weight_ok": True, "source": "a.jpg", "picture": "t.jpg", **kw}
+
+    def reel(self, no, **kw):
+        return {"reel_no": no, "kgs": 812.0, "balance": None, "gsm": 120.0, "size": 1650.0, "bf": 18.0, "date": None, "place": "", **kw}
+
+    def status(self, reels, tags):
+        return {r["reel_no"]: (r["status"], r["why"]) for r in sc.check(reels, tags, self.TODAY)}
+
+    def test_each_status(self):
+        got = self.status([self.reel("A1001"), self.reel("A1002", kgs=700.0), self.reel("A1003"), self.reel("A1004", balance=0.0), self.reel("A1005", balance=0.0), self.reel("A1006", balance=300.0)],
+                          [self.tag("A1001"), self.tag("A1002"), self.tag("X7777"), self.tag("A1005"), self.tag("A1006"), self.tag("Y88", sure=False), self.tag("", sure=False)])
+        self.assertEqual(got["A1001"], ("OK", ""))
+        self.assertEqual(got["A1002"], ("DIFFERENT", "weight: list 700, tag 812 (part used?)"))
+        self.assertEqual(got["A1003"][0], "NOT SEEN")
+        self.assertNotIn("A1004", got)
+        self.assertEqual(got["A1005"], ("DIFFERENT", "the list says it is used up"))
+        self.assertEqual(got["A1006"][0], "OK")
+        self.assertIn("300 of 812 kg left", got["A1006"][1])
+        self.assertEqual(got["X7777"][0], "NOT IN LIST")
+        self.assertEqual((got["Y88"][0], got[""][0]), ("CHECK TAG", "CHECK TAG"))
+
+    def test_equal_weight_and_balance_give_one_reason_and_strangers_are_not_old_stock(self):
+        rows = sc.check([self.reel("A1001", kgs=700.0, balance=700.0)], [self.tag("A1001"), self.tag("X7777", date=dt.date(2025, 1, 1))], self.TODAY)
+        self.assertEqual([r["why"] for r in rows if r["listed"]], ["weight: list 700, tag 812"])
+        self.assertEqual(dict(sc.summary(rows, [self.reel("A1001")]))["Older than 90 days"], 0)
+
+    def test_misread_number_needs_other_numbers_to_agree(self):
+        self.assertEqual(self.status([self.reel("B301777")], [self.tag("8301777")]), {"B301777": ("CHECK TAG", "tag was read as 8301777")})
+        self.assertEqual(self.status([self.reel("301777")], [self.tag("B301777")])["301777"][0], "CHECK TAG")
+        other = self.status([self.reel("B301777", kgs=500.0)], [self.tag("B301778")])
+        self.assertEqual((other["B301777"][0], other["B301778"][0]), ("NOT SEEN", "NOT IN LIST"))
+        two = self.status([self.reel("B301777"), self.reel("B301779")], [self.tag("B301778")])
+        self.assertEqual((two["B301777"][0], two["B301779"][0], two["B301778"][0]), ("NOT SEEN", "NOT SEEN", "NOT IN LIST"))
+
+    def test_units_places_and_unreliable_tags(self):
+        for size, kgs in ((165, 812), (65, 0.812), (1650, 811)):
+            self.assertEqual(self.status([self.reel("A1001", size=float(size), kgs=float(kgs))], [self.tag("A1001")])["A1001"][0], "OK", size)
+        reels = [self.reel("A1001", place="Bay 1"), self.reel("A1002", place="Bay-2")]
+        got = self.status(reels, [self.tag("A1001", source="bay2/x.jpg"), self.tag("A1002", source="Bay 2/x.jpg")])
+        self.assertEqual((got["A1001"], got["A1002"][0]), (("DIFFERENT", "place: list Bay 1, seen in bay2"), "OK"))
+        self.assertEqual(self.status([self.reel("A1001", kgs=700.0)], [self.tag("A1001", weight_ok=False)])["A1001"][0], "CHECK TAG")
+        self.assertIn("2 times", self.status([self.reel("A1001")] * 2, [self.tag("A1001")])["A1001"][1])
+
+    def test_dates_and_numbers_as_written(self):
+        for t in ("03-12-2026", "3/12/26", "03.12.2026", "2026-12-03", "3 Dec 2026", "03-Dec-26", "2026-12-03 10:15:00"):
+            self.assertEqual(sc.day(t), dt.date(2026, 12, 3), t)
+        self.assertEqual([sc.number(v) for v in ("1,24,500.50", "812 kg", '55.1"', "", "n/a", 7)], [124500.5, 812, 55.1, None, None, 7])
+
+    def test_whole_run_with_excel_and_csv(self):
+        import openpyxl
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d)
+            (w / "stock").mkdir(), (w / "tags/results").mkdir(parents=True)
+            (w / "tags/results/tags.csv").write_text("status,reel_no,gsm,size_mm,kgs,length_m,bf,date,first seen in,picture\nOK,B301777,120,1650,812,4100,18,2026-12-03,a.jpg,tag_001.jpg\n")
+            b = openpyxl.Workbook()
+            b.active.append(["some notes"])
+            s = b.create_sheet("Reels")
+            for row in (["Company stock report"], [], ["Sr", "Reel No.", "Mill Name", "GSM", "Deckle (in cm)", "Net Wt", "Balance Kgs", "GRN Date"], [1, "B301777", "X", 120, 165, 812, 400, dt.datetime(2026, 5, 1)],
+                        [2, 256234.0, "=1+1", 120, 165, 812, 812, "01/12/2026"], ["Total", None, None, None, None, 1624]):
+                s.append(row)
+            b.save(w / "stock/list.xlsx")
+            (w / "stock/~$list.xlsx").write_text("lock")
+            old, sys.argv = sys.argv, ["x", d]
+            try:
+                sc.main()
+            finally:
+                sys.argv = old
+            out = openpyxl.load_workbook(w / "stock/results/stock_check.xlsx")
+            rows = [[c.value for c in r] for r in out["All reels"].iter_rows(min_row=2)]
+            self.assertEqual([(r[0], r[1]) for r in rows], [("NOT SEEN", "256234"), ("OK", "B301777")])
+            self.assertEqual(out["Use first"]["B2"].value, "B301777")
+            self.assertIn("NOT SEEN: 1", (w / "stock/results/summary.txt").read_text())
+            (w / "l.csv").write_text("Batch;Qty\nB301777;812\n")
+            self.assertEqual(sc.read_stock(w / "l.csv")[0][0]["kgs"], 812)
+            (w / "m.csv").write_text("Item,Amount\nB301777,812\n")
+            with self.assertRaisesRegex(SystemExit, "Item, Amount"):
+                sc.read_stock(w / "m.csv")
+
+    def test_text_from_a_list_never_becomes_a_formula(self):
+        import openpyxl
+        with tempfile.TemporaryDirectory() as d:
+            reels = [self.reel('=HYPERLINK("http://x1")', place="=1+1")]
+            sc.write(sc.check(reels, [], self.TODAY), reels, Path(d) / "o.xlsx", "l", self.TODAY)
+            s = openpyxl.load_workbook(Path(d) / "o.xlsx")["All reels"]
+            self.assertEqual((s["B2"].data_type, s["D2"].data_type), ("s", "s"))
 
 
 class SpeedTest(unittest.TestCase):

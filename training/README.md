@@ -11,6 +11,7 @@
 | `video_test.py`, `lines.html` | Count objects in recorded clips across lines you draw, and compare with your own count |
 | `auto.py` | Runs the whole process by itself: labels, waits for your review, trains, prepares the next photos, writes a report. `bash server.sh shortcut` puts it on the Windows desktop, `bash server.sh connect NAME/REPO` sends each report (numbers only) to a private repository |
 | `tag_reader.py` | Read the printed tags on paper reels, with a check that weight = GSM x size x length |
+| `stock_check.py` | Compare the tags with a stock list from Excel or an ERP: different, not in list, not seen, oldest first |
 | `speed_test.py` | Run on the server: which model and image size keeps up with your number of cameras |
 | `pipeline.py` | The steps themselves: `prelabel` and `train` |
 

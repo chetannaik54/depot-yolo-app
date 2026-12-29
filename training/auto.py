@@ -5,6 +5,7 @@ Watches the work folder and does whatever is next:
   a reviewed-*.zip (reviewed/ or the Windows Downloads folder)
                                          -> trains, tests, then prepares the next photos with the better model
   new files in tags/ or videos/          -> reads the tags, counts the objects
+  a new stock list in stock/, or new tags -> compares the two
 After each step it writes send-to-claude/report.txt, which holds results as numbers: no reel numbers and no
 file names, except inside an error message.
 """
@@ -27,9 +28,9 @@ HERE = Path(__file__).resolve().parent
 FIRST, MORE = 50, 20            # reviewed photos needed for the first training, and extra ones for each next
 
 
-def signature(folder, skip=None):
+def signature(folder, skip=None, kinds=pipeline.IMAGES | pipeline.VIDEOS | {".zip", ".json"}):
     """Changes when files are added, removed or changed. '' for an empty folder."""
-    files = [p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in pipeline.IMAGES | pipeline.VIDEOS | {".zip", ".json"}
+    files = [p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in kinds and not p.name.startswith("~$")
              and (skip is None or skip not in p.parents)] if folder.exists() else []
     rows = sorted(f"{p.relative_to(folder)}|{p.stat().st_size}|{p.stat().st_mtime_ns}" for p in files)
     return hashlib.sha1("\n".join(rows).encode()).hexdigest() if rows else ""
@@ -101,6 +102,8 @@ def report(work, problems):
             status = [r["status"] for r in csv.DictReader(f)]
         why = Counter(w for s in status if s != "OK" for w in s.removeprefix("CHECK: ").split(", "))
         out += ["", f"REEL TAGS: {len(status)} reels, {status.count('OK')} OK", *(f"  {n} x {w}" for w, n in why.most_common())]
+    if (t := work / "stock/results/summary.txt").exists():
+        out += ["", "STOCK CHECK", t.read_text(encoding="utf-8").rstrip()]
     for i, s in enumerate(sorted((work / "videos/results").glob("*/summary.txt")), 1):
         out += ["", f"VIDEO {i}: " + s.read_text(encoding="utf-8").strip().split(": ", 1)[-1]]
     for step, text in problems.items():
@@ -254,6 +257,14 @@ class Auto:
                 self.simple(step, mark, step)
                 self.tell()
                 return True
+        listed, tags = signature(self.work / "stock", self.work / "stock/results", {".xlsx", ".xlsm", ".csv"}), self.work / "tags/results/tags.csv"
+        mark = listed + hashlib.sha1(tags.read_bytes()).hexdigest() if listed and tags.exists() else ""
+        if self.is_new("stock", mark):
+            self.say("Comparing the reel tags with the stock list")
+            if self.simple("stock", mark, "stock"):
+                self.say("Open stock/results/stock_check.xlsx to see every reel.")
+            self.tell()
+            return True
         return False
 
 
