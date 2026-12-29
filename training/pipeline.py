@@ -68,6 +68,8 @@ def read_objects(path=HERE / "objects.txt"):
         name, rest = (p.strip() for p in line.split("=", 1))
         coco = rest.startswith("@coco:")
         words = [w.strip() for w in rest.removeprefix("@coco:").split(",") if w.strip()]
+        if rest == "@hand":
+            words = []
         out.append((name, [] if coco else words, words if coco else []))
     assert out and len({n for n, _, _ in out}) == len(out), "objects.txt: names must be unique"
     return out
@@ -183,6 +185,14 @@ def iou(a, b):
     return w * h / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - w * h)
 
 
+def without_groups(dets):
+    """Drops a box around a whole pile (a column of reels) when single objects of the same kind were found inside it."""
+    def within(a, b):
+        w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+        return w > 0 and h > 0 and w * h > 0.8 * (a[2] - a[0]) * (a[3] - a[1])
+    return [d for d in dets if sum(o is not d and o[0] == d[0] and within(o[2], d[2]) for o in dets) < 2]
+
+
 def merge(special, common, vehicles):
     """Joins both models' boxes [(class, score, xyxy)]. One box per object: the best score wins among special
     objects, and a special object beats the standard model's guess (it calls forklifts and tractors "truck")."""
@@ -190,6 +200,7 @@ def merge(special, common, vehicles):
     for d in sorted(special, key=lambda d: -d[1]):
         if all(iou(d[2], k[2]) < 0.6 for k in kept):
             kept.append(d)
+    kept = without_groups(kept)
     machines = list(kept)
     for d in sorted(common, key=lambda d: -d[1]):
         if d[0] in vehicles and any(iou(d[2], m[2]) > 0.5 for m in machines):
@@ -219,7 +230,7 @@ class Labeller:
         def boxes(model, conf, to_class, **kw):
             r = model.predict(img, imgsz=self.imgsz, conf=conf, verbose=False, **kw)[0].boxes
             return [(to_class(int(c)), float(s), tuple(map(float, b))) for c, s, b in zip(r.cls, r.conf, r.xyxy)]
-        special = boxes(self.words, 0.2, lambda c: self.phrase_class[c]) if self.words else []
+        special = boxes(self.words, 0.15, lambda c: self.phrase_class[c]) if self.words else []
         common = boxes(self.coco, 0.3, self.coco_class.get, classes=list(self.coco_class))
         return merge(special, common, self.vehicles)
 
@@ -256,8 +267,26 @@ def read_manifests(work):
     return rows
 
 
-def prelabel(work, every_s=2.0, min_change=4.0, limit=1000, labeller=None):
+def forget_unreviewed(work):
+    """Removes earlier AI labels (never raw/ or reviewed/), so everything not reviewed yet is labelled again."""
+    reviewed = set()
+    for z in (work / "reviewed").glob("*.zip"):
+        with zipfile.ZipFile(z) as f:
+            reviewed |= {Path(n).stem for n in f.namelist() if n.startswith("labels/")}
+    for m in list((work / "batches").glob("2*/manifest.csv")):
+        with open(m, newline="") as f:
+            names = {r["name"] for r in csv.DictReader(f)}
+        if names & reviewed:
+            print(f"Kept {m.parent.name}: it has reviewed photos")
+        else:
+            shutil.rmtree(m.parent)
+            (work / "batches" / f"to-review-{m.parent.name}.zip").unlink(missing_ok=True)
+
+
+def prelabel(work, every_s=2.0, min_change=4.0, limit=1000, labeller=None, again=False):
     objects = read_objects()
+    if again:
+        forget_unreviewed(work)
     raw = work / "raw"
     raw.mkdir(parents=True, exist_ok=True)
     unpack(raw)
@@ -469,6 +498,7 @@ if __name__ == "__main__":
     p.add_argument("work", type=Path)
     p.add_argument("--every", type=float, default=2.0, help="seconds between video frames")
     p.add_argument("--limit", type=int, default=1000)
+    p.add_argument("--again", action="store_true", help="replace earlier AI labels that were not reviewed")
     t = s.add_parser("train")
     t.add_argument("work", type=Path)
     t.add_argument("--epochs", type=int, default=100)
@@ -477,6 +507,6 @@ if __name__ == "__main__":
     t.add_argument("--batch", type=int, default=16)
     o = a.parse_args()
     if o.step == "prelabel":
-        prelabel(o.work, o.every, limit=o.limit)
+        prelabel(o.work, o.every, limit=o.limit, again=o.again)
     else:
         train(o.work, o.epochs, o.imgsz, o.base, o.batch)

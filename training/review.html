@@ -104,7 +104,7 @@ $("file").onchange = async ev => {
     S.zip = await readZip(f);
     if (!S.zip.names.includes("classes.txt")) throw Error("This zip was not made by the labelling step");
     S.classes = (await (await S.zip.blob("classes.txt")).text()).split("\n").filter(Boolean);
-    S.items = S.zip.names.filter(n => n.startsWith("images/")).sort();
+    S.items = S.zip.names.filter(n => n.startsWith("images/")).sort((a, b) => mix(a) - mix(b));
     if (!S.items.length) throw Error("There are no photos in this zip");
     S.zipName = f.name; S.key = "review:" + f.name + ":" + f.size;
     S.review = JSON.parse(localStorage.getItem(S.key) || "{}");
@@ -117,6 +117,8 @@ $("file").onchange = async ev => {
     pick(0); const first = S.items.findIndex(n => !S.review[id(n)]); await go(first < 0 ? 0 : first);
   } catch (e) { $("err").textContent = e.message; }
 };
+// Mixed but fixed order: the first 100 photos then come from many places, so stopping early still gives varied photos.
+const mix = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0; h ^= h >>> 15; h = Math.imul(h, 2246822519) >>> 0; return (h ^ h >>> 13) >>> 0; };
 const id = n => n.slice(7).replace(/\.[^.]+$/, "");
 const current = () => id(S.items[S.i]);
 

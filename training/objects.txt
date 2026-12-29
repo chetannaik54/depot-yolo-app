@@ -1,17 +1,22 @@
 # Material-handling model: one line per object, in the order the model numbers them.
-#   name = phrases the labelling AI looks for        (or)   name = @coco: class, class
-# "@coco" objects are found with a standard model, which is better at common things.
+#   name = phrases the labelling AI looks for        (or)   name = @coco: class, class   (or)   name = @hand
+# Phrases that describe how a thing LOOKS work better than its trade name: "blue cylinder" finds wrapped paper reels,
+# "paper roll" finds none. "@coco" objects are found with a standard model, which is better at common things.
+# "@hand" objects are never guessed, because the AI confuses them with others; choose them yourself while reviewing.
+# The first nine have the number keys 1-9 on the review page.
 # Never reorder or remove lines once photos have been reviewed; add new objects at the end.
 person = @coco: person
-two-wheeler = @coco: motorcycle, bicycle
-car = @coco: car
-bus = @coco: bus
+forklift = industrial forklift, forklift, forklift truck, warehouse reach truck
 truck = @coco: truck
-forklift = forklift, forklift truck
-reach truck = reach truck, warehouse reach truck
-pallet jack = pallet jack, hand pallet truck, electric pallet truck
-stacker = pallet stacker, walkie stacker
-hand trolley = hand trolley, platform trolley, hand truck
-tractor trolley = tractor with trailer, farm tractor
+paper reel = blue cylinder, brown cylinder, brown paper cylinder, cardboard tube
+cardboard stack = cardboard stack, pile of flat cardboard sheets, stack of cardboard
+carton = cardboard box
 pallet = wooden pallet, plastic pallet
-carton = cardboard box, carton
+pallet jack = hand pallet truck
+hand trolley = platform trolley
+car = @coco: car
+two-wheeler = @coco: motorcycle, bicycle
+bus = @coco: bus
+reach truck = @hand
+stacker = @hand
+tractor trolley = @hand

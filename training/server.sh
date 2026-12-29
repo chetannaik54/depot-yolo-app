@@ -4,6 +4,7 @@
 #   bash server.sh check     is this server suitable? (changes nothing)
 #   bash server.sh setup     install everything into ~/depot-training (once, no administrator rights)
 #   bash server.sh label     let the AI draw the first boxes on what is in ~/depot-training/raw
+#   bash server.sh label again   the same, replacing AI boxes that you have not reviewed
 #   bash server.sh train     train on the reviewed photos, in the background
 #   bash server.sh video     count objects in the clips in ~/depot-training/videos and compare with your count
 #   bash server.sh status    how far is the training?
@@ -98,8 +99,9 @@ P
 label() {
   ready; ! training || die "training is running. Wait for it, or run: bash server.sh stop"
   [ -n "$(find "$WORK/raw" -type f -print -quit)" ] || die "there is nothing in $WORK/raw yet."
+  cp "$HERE/review.html" "$WORK/"
   use_gpu 5000; cd "$RUN"
-  "$PY" "$HERE/pipeline.py" prelabel "$WORK"
+  "$PY" "$HERE/pipeline.py" prelabel "$WORK" $([ "${1:-}" != again ] || echo --again)
   say; say "Next: copy review.html and the to-review zip to your PC, correct the boxes, and put the reviewed zip in $WORK/reviewed"
 }
 
@@ -138,4 +140,4 @@ status() {
 
 stop() { training || { say "No training is running."; return; }; ask "Stop the training? Its progress will be lost."; kill -- "-$(cat "$PID")"; say "Stopped."; }
 
-case "${1:-}" in check|setup|label|train|video|status|stop) "$@" ;; *) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
+case "${1:-}" in check|setup|label|train|video|status|stop) "$@" ;; *) sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac

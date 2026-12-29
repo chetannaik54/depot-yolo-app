@@ -46,6 +46,23 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(sorted(c for c, _, _ in got), [0, 4, 5])
         self.assertIn((4, .7, (300, 0, 400, 100)), got)
 
+    def test_a_box_around_a_column_of_reels_is_dropped(self):
+        top, bottom, column, other = (0, 0, 50, 100), (0, 100, 50, 200), (0, 0, 52, 202), (80, 0, 130, 200)
+        got = p.merge([(3, .3, top), (3, .3, bottom), (3, .7, column), (3, .4, other)], [], set())
+        self.assertEqual({d[2] for d in got}, {top, bottom, other})
+
+    def test_label_again_keeps_reviewed_photos(self):
+        self.photo("cam1/a.jpg", 1)
+        p.prelabel(self.work, labeller=lambda i: [(1, .9, BOX)])
+        self.photo("cam2/b.jpg", 2)
+        p.prelabel(self.work, labeller=lambda i: [(1, .9, BOX)])
+        self.review("reviewed-1.zip", {"cam1_a": ""})
+        z = p.prelabel(self.work, labeller=lambda i: [(3, .9, BOX)], again=True)
+        with zipfile.ZipFile(z) as f:
+            self.assertEqual([n for n in f.namelist() if n.startswith("labels/")], ["labels/cam2_b.txt"])
+            self.assertTrue(f.read("labels/cam2_b.txt").startswith(b"3 "))
+        self.assertEqual(sorted(r["name"] for r in p.read_manifests(self.work)), ["cam1_a", "cam2_b"])
+
     def test_one_box_when_two_special_names_match(self):
         self.assertEqual(p.merge([(5, .4, BOX), (6, .6, (11, 11, 111, 111))], [], set()), [(6, .6, (11, 11, 111, 111))])
 
@@ -114,7 +131,7 @@ class Pipeline(unittest.TestCase):
         self.review("reviewed-3.zip", {"a": "13 0.5 0.5 0.1 0.1\n"})
         with self.assertRaises(AssertionError):
             p.read_reviews(self.work, 13)
-        self.review("reviewed-3.zip", {}, classes=["person", "forklift"])
+        self.review("reviewed-3.zip", {}, classes=["person", "truck"])
         with self.assertRaises(AssertionError):
             p.read_reviews(self.work, 13)
 
