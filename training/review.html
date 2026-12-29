@@ -218,7 +218,8 @@ $("draw").onclick = () => { S.draw = !S.draw; S.sel = -1; status(); paint(); }; 
 $("zin").onclick = () => zoom(1.5); $("zout").onclick = () => zoom(1 / 1.5);
 $("todo").onclick = () => { const n = S.items.length; for (let d = 1; d <= n; d++) if (!S.review[id(S.items[(S.i + d) % n])]) return go((S.i + d) % n); alert("Every photo has been reviewed."); };
 $("save").onclick = () => {
-  const files = [["classes.txt", S.classes.join("\n") + "\n"], ...Object.entries(S.review).filter(([, r]) => r.s === "ok").map(([n, r]) => [`labels/${n}.txt`, r.t])];
+  const files = [["classes.txt", S.classes.join("\n") + "\n"], ...Object.entries(S.review).filter(([, r]) => r.s === "ok").map(([n, r]) => [`labels/${n}.txt`, r.t]),
+    ["skipped.txt", Object.entries(S.review).filter(([, r]) => r.s === "skip").map(([n]) => n + "\n").join("")]];
   const a = document.createElement("a"); a.href = URL.createObjectURL(writeZip(files)); a.download = S.zipName.replace("to-review", "reviewed").replace(/( ?\(\d+\))?\.zip$/, ".zip"); if (a.download === S.zipName) a.download = "reviewed-" + a.download; a.click();
 };
 addEventListener("keydown", e => {

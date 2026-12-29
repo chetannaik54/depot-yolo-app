@@ -1,5 +1,7 @@
 """python -m unittest training/test_pipeline.py   (needs only numpy and opencv)"""
+import os
 import sys
+import time
 import tempfile
 import unittest
 import zipfile
@@ -10,6 +12,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 import pipeline as p
+import auto
 import speed_test
 import tag_reader as tr
 import video_test as v
@@ -76,6 +79,7 @@ class Pipeline(unittest.TestCase):
         with zipfile.ZipFile(z) as f:
             self.assertEqual(sorted(n for n in f.namelist() if n.startswith("images/")), ["images/cam1_a.jpg", "images/cam2_a.jpg"])
             self.assertEqual(f.read("labels/cam1_a.txt").decode(), "5 0.187500 0.250000 0.312500 0.416667\n")
+        self.assertIsNone(p.prelabel(self.work, labeller=ai), "a skipped copy must not come back as new")
         self.photo("cam1/c.jpg", 3)
         with zipfile.ZipFile(p.prelabel(self.work, labeller=ai)) as f:
             self.assertIn("images/cam1_c.jpg", f.namelist())
@@ -191,6 +195,76 @@ class VideoCounting(unittest.TestCase):
             times = [ms for ms, _ in v.read(f, 10)]
         self.assertTrue(29 <= len(times) <= 31, len(times))
         self.assertAlmostEqual(times[-1], 2900, delta=70)
+
+
+class Automation(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.work = Path(self.dir.name) / "work"
+        self.down = Path(self.dir.name) / "Downloads"
+        for d in (self.work / "videos", self.work / "reviewed", self.work / "raw", self.work / ".system", self.down):
+            d.mkdir(parents=True)
+
+    def test_only_our_files_are_taken_from_downloads(self):
+        (self.work / "videos/IMG_1.mp4").write_text("v")
+        for n in ("reviewed-20261229-080931.zip", "reviewed-20261229-080931 (1).zip", "salary.zip", "reviewed-notes.zip", "IMG_1 (2).json", "other.json", "reviewed-20261229-090000.zip.crdownload"):
+            (self.down / n).write_text("x")
+        self.assertEqual(sorted(auto.from_downloads(self.down, self.work)), ["IMG_1.json", "reviewed-20261229-080931 (1).zip", "reviewed-20261229-080931.zip"])
+        self.assertEqual(auto.from_downloads(self.down, self.work), [])
+        self.assertEqual(len(list(self.down.iterdir())), 7)
+
+    def test_waits_until_copying_has_finished(self):
+        a = auto.Auto(self.work)
+        self.assertFalse(a.is_new("label", ""))
+        self.assertEqual([a.is_new("label", m) for m in ("1", "2", "2")], [False, False, True])
+        a.finish("label", "2")
+        self.assertFalse(a.is_new("label", "2"))
+        self.assertFalse(auto.Auto(self.work).is_new("label", "2"), "remembered after a restart")
+
+    def test_interrupted_training_starts_again_next_time_only(self):
+        a = auto.Auto(self.work)
+        a.done.update(busy=60, reviewed="m")
+        a.training, a.tell = lambda: ("stopped", "Killed"), lambda: None
+        a.step()
+        self.assertNotIn("busy", a.done)
+        self.assertEqual([a.is_new("reviewed", "m") for _ in range(3)], [False] * 3)
+        b = auto.Auto(self.work)
+        self.assertEqual([b.is_new("reviewed", "m") for _ in range(2)], [False, True])
+
+    def test_unusable_review_is_reported(self):
+        (self.work / "reviewed/reviewed-1.zip").write_text("not a zip")
+        a = auto.Auto(self.work)
+        a.tell = lambda: None
+        a.step(), a.step()
+        self.assertIn("zip", a.problems["reviewed photos"])
+
+    def test_photos_added_before_the_first_start_are_noticed(self):
+        (self.work / "raw/a.jpg").write_text("x")
+        (self.work / "batches/20260101-000000").mkdir(parents=True)
+        m = self.work / "batches/20260101-000000/manifest.csv"
+        m.write_text("")
+        os.utime(m, (time.time() + 60,) * 2)
+        self.assertFalse(auto.added_since_labelling(self.work))
+        os.utime(m, (1e9, 1e9))
+        self.assertTrue(auto.added_since_labelling(self.work))
+
+    def test_when_to_train(self):
+        self.assertEqual([auto.should_train(n, 0) for n in (0, 49, 50)], [False, False, True])
+        self.assertEqual([auto.should_train(n, 100) for n in (100, 119, 120)], [False, False, True])
+
+    def test_report_has_no_reel_numbers_or_file_names(self):
+        (self.work / "tags/results").mkdir(parents=True)
+        (self.work / "tags/results/tags.csv").write_text("status,reel_no,first seen in\nOK,B301777,secret.jpg\n\"CHECK: a number is missing\",B301778,x.jpg\n")
+        text = auto.report(self.work, {})
+        self.assertIn("2 reels, 1 OK", text)
+        self.assertIn("1 x a number is missing", text)
+        self.assertNotIn("B30177", text)
+        self.assertNotIn("secret", text)
+
+    def test_next_photos_cover_scenes_and_doubts(self):
+        scenes = {f"{s}{i}": s for s in "abc" for i in range(4)}
+        self.assertEqual(p.pick_next(scenes, {n: int(n[1]) for n in scenes}, 4), ["a3", "b3", "c3", "a2"])
 
 
 class ReelTags(unittest.TestCase):

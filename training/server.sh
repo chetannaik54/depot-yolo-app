@@ -3,9 +3,12 @@
 #
 #   bash server.sh check     is this server suitable? (changes nothing)
 #   bash server.sh setup     install everything into ~/depot-training (once, no administrator rights)
+#   bash server.sh auto      do everything below by itself, whenever there is something new
+#   bash server.sh shortcut  put an icon for that on the Windows desktop
 #   bash server.sh label     let the AI draw the first boxes on what is in ~/depot-training/raw
 #   bash server.sh label again   the same, replacing AI boxes that you have not reviewed
 #   bash server.sh train     train on the reviewed photos, in the background
+#   bash server.sh next      prepare the next photos to review, with the model trained so far
 #   bash server.sh video     count objects in the clips in ~/depot-training/videos and compare with your count
 #   bash server.sh tags      read the reel tags on the photos in ~/depot-training/tags   (tags raw: search raw instead)
 #   bash server.sh status    how far is the training?
@@ -18,7 +21,7 @@ WORK="${DEPOT_WORK:-$HOME/depot-training}"
 SYS="$WORK/.system"; PY="$SYS/env/bin/python"; RUN="$SYS/run"; LOG="$WORK/training.log"; PID="$SYS/train.pid"
 export YOLO_CONFIG_DIR="$SYS/config" UV_PYTHON_INSTALL_DIR="$SYS/python"
 
-WSL=""; grep -qi microsoft /proc/version 2>/dev/null && WSL=1
+WSL="${DEPOT_WSL:-}"; grep -qi microsoft /proc/version 2>/dev/null && WSL=1
 say() { printf '%s\n' "$*"; }
 die() { say "STOP: $*" >&2; exit 1; }
 ask() { [ "${YES:-}" = 1 ] && return; read -r -p "$1 [y/N] " a </dev/tty || a=n; [[ "$a" == [yY]* ]] || die "nothing was started."; }
@@ -121,6 +124,37 @@ train() {
   say "To see how far it is: bash server.sh status"
 }
 
+next() {
+  ready; ! training || die "training is running. Wait for it, or run: bash server.sh stop"
+  cp "$HERE/review.html" "$WORK/"
+  use_gpu 5000; cd "$RUN"
+  "$PY" "$HERE/pipeline.py" next "$WORK"
+}
+
+windows_folder() {   # Desktop or Downloads, wherever Windows keeps it, as a Linux path
+  local p; p="$(powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; (New-Object -ComObject Shell.Application).NameSpace('shell:$1').Self.Path" 2>/dev/null | tr -d '\r')" || return 0
+  [ -z "$p" ] || wslpath -u "$p" 2>/dev/null || true
+}
+
+auto() {
+  ready
+  exec 9>"$SYS/auto.lock"; flock -n 9 || die "it is already running in another window."
+  mkdir -p "$WORK/reviewed" "$WORK/tags" "$WORK/videos"; cp "$HERE/review.html" "$HERE/lines.html" "$WORK/"
+  training || use_gpu 5000                      # asks its questions now, not in the middle of the night
+  unset CUDA_VISIBLE_DEVICES CUDA_DEVICE_ORDER
+  export YES=1
+  if [ -n "$WSL" ]; then "$PY" "$HERE/auto.py" "$WORK" "$(windows_folder Downloads)"; else "$PY" "$HERE/auto.py" "$WORK"; fi
+}
+
+shortcut() {
+  [ -n "$WSL" ] || die "this is only for Windows."
+  local d; d="$(windows_folder Desktop)"; [ -d "$d" ] || die "the Windows desktop folder was not found."
+  local repo; repo="$(cd "$HERE/.." && pwd)"
+  printf '%s\r\n' '@echo off' 'title Depot training' \
+    "wsl.exe -d ${WSL_DISTRO_NAME:-Ubuntu} -- bash -lc \"cd '$repo' && (git pull --ff-only || echo Continuing without the newest version); bash training/server.sh auto\"" 'pause' >"$d/Depot training.bat"
+  say "Done. Double-click 'Depot training' on your desktop to start."
+}
+
 video() {
   ready; ! training || die "training is running. Wait for it, or run: bash server.sh stop"
   mkdir -p "$WORK/videos"; cp "$HERE/lines.html" "$WORK/"
@@ -149,4 +183,4 @@ status() {
 
 stop() { training || { say "No training is running."; return; }; ask "Stop the training? Its progress will be lost."; kill -- "-$(cat "$PID")"; say "Stopped."; }
 
-case "${1:-}" in check|setup|label|train|video|tags|status|stop) "$@" ;; *) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
+case "${1:-}" in check|setup|label|train|next|auto|shortcut|video|tags|status|stop) "$@" ;; *) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac

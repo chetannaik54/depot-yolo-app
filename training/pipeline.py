@@ -1,6 +1,7 @@
 """Teach the detector new objects: pre-label -> review -> train -> export.
 
   python pipeline.py prelabel WORK            raw photos/videos -> WORK/batches/NAME + a zip to review
+  python pipeline.py next WORK                photos not reviewed yet, labelled again with the trained model
   python pipeline.py train WORK [--epochs N]  reviewed labels   -> WORK/models/NAME with a test report
 
 WORK is a private folder (e.g. on Google Drive), never this repository. It contains:
@@ -10,7 +11,7 @@ WORK is a private folder (e.g. on Google Drive), never this repository. It conta
 """
 import argparse
 import csv
-import io
+import json
 import os
 import random
 import re
@@ -134,7 +135,7 @@ def scene_of(rel):
     return f"{folder}@{int(m.group(1)) // 120_000}" if m else f"{folder}@{safe(re.sub(r'[ _-]?[(]?[0-9]+[)]?$', '', rel.stem))}"
 
 
-def frames(raw, done, every_s, min_change):
+def frames(raw, done, every_s, min_change, copies):
     """Yields (source, name, scene, image) for new material, skipping frames that barely differ."""
     everything = [p for p in raw.rglob("*") if p.is_file() and not p.name.startswith(".") and "__MACOSX" not in p.parts]
     files = sorted(p for p in everything if p.suffix.lower() in IMAGES | VIDEOS)
@@ -154,6 +155,7 @@ def frames(raw, done, every_s, min_change):
                 continue
             v, key = view(img), rel.parent
             if key in last and np.abs(v - last[key]).mean() < min_change:
+                copies.append(rel.as_posix())
                 continue
             last[key] = v
             yield rel.as_posix(), base, scene_of(rel), shrink(img)
@@ -225,6 +227,19 @@ class Labeller:
         by_name = {n: i for i, n in self.coco.names.items()}
         self.coco_class = {by_name[w]: i for i, (_, _, ws) in enumerate(objects) for w in ws}
         self.vehicles = {i for c, i in self.coco_class.items() if self.coco.names[c] != "person"}
+        self.own, self.trusted = self.own_model([n for n, _, _ in objects], work)
+
+    @staticmethod
+    def own_model(names, work):
+        """The newest model trained here, and the objects it is good enough at to be asked alone."""
+        for folder in sorted((Path(work) / "models").glob("*"), reverse=True) if work else []:
+            if (folder / "scores.json").exists() and (folder / "labels.txt").read_text().split("\n")[:-1] == names[: len((folder / "labels.txt").read_text().split("\n")) - 1]:
+                from ultralytics import YOLO
+                scores = json.loads((folder / "scores.json").read_text())
+                good = {i for i, n in enumerate(names) if (s := scores.get(n)) and s["tested"] >= 30 and min(s["found"], s["correct"]) >= 0.75}
+                print(f"Using your model {folder.name}" + (f"; trusted for: {', '.join(names[i] for i in sorted(good))}" if good else " together with the labelling AI"), flush=True)
+                return YOLO(folder / "model.pt"), good
+        return None, set()
 
     def __call__(self, img):
         def boxes(model, conf, to_class, **kw):
@@ -232,6 +247,12 @@ class Labeller:
             return [(to_class(int(c)), float(s), tuple(map(float, b))) for c, s, b in zip(r.cls, r.conf, r.xyxy)]
         special = boxes(self.words, 0.15, lambda c: self.phrase_class[c]) if self.words else []
         common = boxes(self.coco, 0.3, self.coco_class.get, classes=list(self.coco_class))
+        if self.own:
+            r = self.own.predict(img, conf=0.25, verbose=False)[0].boxes
+            mine = [(int(c), float(s), tuple(map(float, b))) for c, s, b in zip(r.cls, r.conf, r.xyxy)]
+            usual = set(self.coco_class.values())
+            special = [d for d in special if d[0] not in self.trusted] + [d for d in mine if d[0] not in usual]
+            common = [d for d in common if d[0] not in self.trusted] + [d for d in mine if d[0] in usual]
         return merge(special, common, self.vehicles)
 
 
@@ -273,6 +294,7 @@ def forget_unreviewed(work):
     for z in (work / "reviewed").glob("*.zip"):
         with zipfile.ZipFile(z) as f:
             reviewed |= {Path(n).stem for n in f.namelist() if n.startswith("labels/")}
+    (work / "batches/near-copies.txt").unlink(missing_ok=True)
     for m in list((work / "batches").glob("2*/manifest.csv")):
         with open(m, newline="") as f:
             names = {r["name"] for r in csv.DictReader(f)}
@@ -292,7 +314,10 @@ def prelabel(work, every_s=2.0, min_change=4.0, limit=1000, labeller=None, again
     unpack(raw)
     known = read_manifests(work)
     done, taken = {r["source"] for r in known}, {r["name"] for r in known}
-    todo = frames(raw, done, every_s, min_change)
+    copies, copies_file = [], work / "batches/near-copies.txt"      # left out on purpose; not new next time
+    if copies_file.exists():
+        done |= set(copies_file.read_text(encoding="utf-8").splitlines())
+    todo = frames(raw, done, every_s, min_change, copies)
     first = next(todo, None)
     if first is None:
         print(f"Nothing new in {raw}. Add photos or videos there first." if not known else "Nothing new: everything in raw/ has been labelled already.")
@@ -338,12 +363,60 @@ def prelabel(work, every_s=2.0, min_change=4.0, limit=1000, labeller=None, again
     with open(tmp / "manifest.csv", "w", newline="") as f:
         csv.writer(f).writerows([("source", "name", "scene"), *rows])
     sample_sheet(samples, [n for n, _, _ in objects], tmp / "samples.jpg")
+    with open(copies_file, "a", encoding="utf-8") as f:
+        f.writelines(c + "\n" for c in copies)
     part.rename(zbytes)
     tmp.rename(tmp.with_name(batch))
     print(f"\n{len(rows)} images ready: {zbytes}\nFound by the AI (check them!):")
     for n, _, _ in objects:
         print(f"  {n:16s} {count[n]}")
     return zbytes
+
+
+def pick_next(scenes, doubt, limit):
+    """Up to `limit` photos: scenes take turns, so all places are covered; within a scene, those the AI doubts most come first."""
+    by = defaultdict(list)
+    for n in sorted(scenes, key=lambda n: (-doubt[n], n)):
+        by[scenes[n]].append(n)
+    out, turn = [], 0
+    while len(out) < min(limit, len(scenes)):
+        out += [by[s][turn] for s in sorted(by) if len(by[s]) > turn]
+        turn += 1
+    return out[:limit]
+
+
+def next_review(work, limit=100, labeller=None):
+    """A new zip with photos that nobody has reviewed or skipped, labelled again with the best models there are now."""
+    objects = read_objects()
+    seen = set()
+    for z in (work / "reviewed").glob("*.zip"):
+        with zipfile.ZipFile(z) as f:
+            seen |= {Path(n).stem for n in f.namelist() if n.startswith("labels/")}
+            if "skipped.txt" in f.namelist():
+                seen |= set(f.read("skipped.txt").decode().split())
+    rows = {r["name"]: r for r in read_manifests(work) if r["name"] not in seen}
+    if not rows:
+        print("Every photo has been reviewed. Add new ones to raw/ to go on improving.")
+        return None
+    labeller = labeller or Labeller(objects, work=work)
+    dets, size, doubt = {}, {}, {}
+    for i, (n, r) in enumerate(rows.items(), 1):
+        img = cv2.imread(str(r["batch"] / "images" / f"{n}.jpg"))
+        dets[n], size[n] = labeller(img), (img.shape[1], img.shape[0])
+        doubt[n] = sum(s < 0.5 for _, s, _ in dets[n])
+        if i % 25 == 0:
+            print(f"  {i} of {len(rows)} images…", flush=True)
+    chosen = pick_next({n: r["scene"] for n, r in rows.items()}, doubt, limit)
+    out = work / "batches" / f"to-review-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+    part = out.with_suffix(".part")
+    with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("classes.txt", "\n".join(n for n, _, _ in objects) + "\n")
+        for n in chosen:
+            z.write(rows[n]["batch"] / "images" / f"{n}.jpg", f"images/{n}.jpg")
+            z.writestr(f"labels/{n}.txt", to_yolo(dets[n], *size[n]))
+    part.rename(out)
+    print(f"\n{len(chosen)} photos to review next: {out}\n{len(rows) - len(chosen)} more are left after these.")
+    return out
 
 
 # ---- training --------------------------------------------------------------------------------
@@ -418,6 +491,12 @@ def build_dataset(work, out, seed=0):
     return names, parts, counts
 
 
+def score_table(names, counts, metrics):
+    row = {int(c): i for i, c in enumerate(metrics.box.ap_class_index)}
+    return {n: {"found": float(metrics.box.r[row[i]]), "correct": float(metrics.box.p[row[i]]), "tested": counts["test"][n]}
+            for i, n in enumerate(names) if i in row and counts["test"][n]}
+
+
 def report_text(names, parts, counts, metrics, seconds):
     """Plain-language results on the test scenes, which training never saw."""
     row = {int(c): i for i, c in enumerate(metrics.box.ap_class_index)} if metrics is not None else {}
@@ -482,6 +561,7 @@ def train(work, epochs=100, imgsz=640, base="yolo26n.pt", batch=16, scratch=None
     text = report_text(names, parts, counts, metrics, time.time() - start)
     (out / "report.txt").write_text(text)
     (out / "labels.txt").write_text("\n".join(names) + "\n")
+    (out / "scores.json").write_text(json.dumps(score_table(names, counts, metrics), indent=1))
     shutil.copy(weights, out / "model.pt")
     for pic in (scratch / "test").glob("*_pred.jpg"):       # test photos with its boxes drawn on them
         shutil.copy(pic, out)
@@ -499,6 +579,9 @@ if __name__ == "__main__":
     p.add_argument("--every", type=float, default=2.0, help="seconds between video frames")
     p.add_argument("--limit", type=int, default=1000)
     p.add_argument("--again", action="store_true", help="replace earlier AI labels that were not reviewed")
+    x = s.add_parser("next")
+    x.add_argument("work", type=Path)
+    x.add_argument("--limit", type=int, default=100)
     t = s.add_parser("train")
     t.add_argument("work", type=Path)
     t.add_argument("--epochs", type=int, default=100)
@@ -508,5 +591,7 @@ if __name__ == "__main__":
     o = a.parse_args()
     if o.step == "prelabel":
         prelabel(o.work, o.every, limit=o.limit, again=o.again)
+    elif o.step == "next":
+        next_review(o.work, o.limit)
     else:
         train(o.work, o.epochs, o.imgsz, o.base, o.batch)
