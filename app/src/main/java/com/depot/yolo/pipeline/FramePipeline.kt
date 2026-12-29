@@ -36,6 +36,8 @@ class FramePipeline(
     private val tracker: ByteTracker,
     private val reid: AppearanceReid,
     private val engine: AnalyticsEngine,
+    /** Asked once per frame, after the detector is loaded. */
+    private val filter: () -> DetectionFilter = { DetectionFilter.NONE },
     private val reidEnabled: () -> Boolean,
 ) {
     private val owner = ThreadOwner("FramePipeline")
@@ -49,7 +51,7 @@ class FramePipeline(
         val det = detectorProvider() ?: return null
         val t0 = System.nanoTime()
 
-        val dets = det.detect(frame.bitmap)
+        val dets = filter().apply(det.detect(frame.bitmap))
         val t1 = System.nanoTime()
         var tracks = tracker.update(dets, frame.timestampMs)
         val t2 = System.nanoTime()

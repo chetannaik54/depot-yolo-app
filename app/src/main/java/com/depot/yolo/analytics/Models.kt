@@ -25,6 +25,10 @@ data class Settings(
     val modelId: String = "",
     /** Read number plates (adds a high-resolution photo use case to the camera). */
     val anpr: Boolean = false,
+    /** Classes to track (lower case); empty = all. */
+    val trackClasses: Set<String> = emptySet(),
+    /** Detections below this confidence are ignored; 10 = the detector's own floor, i.e. off. */
+    val keepPercent: Int = 10,
 ) {
     /** Anything that is not a person, vehicle or forklift counts as an inventory item. */
     fun isItem(label: String) =

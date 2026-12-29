@@ -34,6 +34,7 @@ Phase 1 work plan: [`docs/PHASE1.md`](docs/PHASE1.md). Pipeline profiling: [`doc
 | Models | Pick YOLOv8n, YOLO11n, YOLO26n, YOLO26s (320px) or YOLO26n 640px, or your imported model, without restarting. The picker shows the speed each reached on this device. **Compiles** (exports verified on a PC; switching not yet run on the tablet) |
 | Detection | YOLO (TFLite), letterbox preprocessing, GPU delegate with verified CPU fallback, NMS |
 | Number plates (ANPR) | Off by default. For tracked cars, trucks and buses at a fixed gate: high-resolution photo, on-device OCR, Indian plate format check, 3 agreeing reads. Logs `PLATE_READ` with a photo and adds the plate to the loading session. Plate rules **Unit**; camera and OCR **Compiles** only |
+| False-detection filters | Settings → *Classes to track* (pick list) and *Minimum confidence to keep a track*. Off by default; the stats box shows an active filter. **Unit**; screens **Compiles** only |
 | Tracking | ByteTrack (Kalman + Hungarian, two-stage association), class-aware, 4 s occlusion memory, duplicate pruning |
 | Live class count | Top-right box shows what is visible now, per class (e.g. `LIVE  keyboard 2 · person 1`), smoothed over 5 frames. Counts tracked objects only. **Compiles + Unit** (not yet seen on the tablet) |
 | Counting lines | Draw a line on the live view; counts IN/OUT per class, per-track debounce (no double counts) |

@@ -45,6 +45,7 @@ import com.depot.yolo.data.Exporter
 import com.depot.yolo.data.Snapshotter
 import com.depot.yolo.data.formatCounts
 import com.depot.yolo.databinding.ActivityMainBinding
+import com.depot.yolo.pipeline.DetectionFilter
 import com.depot.yolo.pipeline.FramePipeline
 import com.depot.yolo.source.CameraFrameSource
 import com.depot.yolo.source.DecoderBenchmark
@@ -187,7 +188,7 @@ class MainActivity : AppCompatActivity() {
         uploader = EventUploader(db) { settings }
         tone = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 80) }.getOrNull()
 
-        pipeline = FramePipeline({ detector ?: createDetector() }, tracker, reid, engine) { settings.reid }
+        pipeline = FramePipeline({ detector ?: createDetector() }, tracker, reid, engine, ::currentFilter) { settings.reid }
         cameraSource = CameraFrameSource(this, binding.previewView, cameraExecutor)
         anpr = AnprController(cameraSource, cameraExecutor, ::onPlate)
 
@@ -229,6 +230,50 @@ class MainActivity : AppCompatActivity() {
         binding.overlay.setAnalytics(lines, zones, engine.occupancy)
         if (!settings.heatmap) binding.overlay.setHeat(null)
         if (!settings.reid) reid.reset()
+    }
+
+    // Analysis thread: the filter is rebuilt only when the settings or the model changed.
+    private var filter = DetectionFilter.NONE
+    private var filterKey: Pair<Settings, List<String>?>? = null
+
+    private fun currentFilter(): DetectionFilter {
+        val s = settings
+        val labels = detector?.labels
+        val k = filterKey
+        if (k == null || k.first !== s || k.second !== labels) {
+            filterKey = s to labels
+            filter = DetectionFilter.of(s.trackClasses, labels ?: emptyList(), s.keepPercent)
+        }
+        return filter
+    }
+
+    private fun filterText(): String {
+        val f = filter
+        val parts = listOfNotNull(
+            if (f.classes.isNotEmpty()) "only " + f.classes.joinToString(", ")
+            else if (settings.trackClasses.isNotEmpty()) "chosen classes not in this model: tracking all" else null,
+            if (settings.keepPercent > DetectionFilter.DEFAULT_KEEP_PERCENT) "keep >= ${settings.keepPercent}%" else null,
+        )
+        return if (parts.isEmpty()) "" else "Filter: " + parts.joinToString(" · ") + "\n"
+    }
+
+    /** Starts tracking afresh so objects hidden by a new filter are not reported as vanished. */
+    private fun restartTracking() = cameraExecutor.execute {
+        pipeline.reset(); liveCounter.reset(); anpr.reset()
+    }
+
+    /** Pick list of the loaded model's classes; nothing ticked = all. */
+    private fun pickClasses(current: Set<String>, onPicked: (Set<String>) -> Unit) {
+        val labels = detector?.labels?.map { it.lowercase() }?.distinct()?.sorted()
+        if (labels == null) { Toast.makeText(this, "The model is still loading", Toast.LENGTH_SHORT).show(); return }
+        val picked = current.filter { it in labels }.toMutableSet()
+        AlertDialog.Builder(this).setTitle("Classes to track (none ticked = all)")
+            .setMultiChoiceItems(labels.toTypedArray(), BooleanArray(labels.size) { labels[it] in picked }) { _, i, on ->
+                if (on) picked += labels[i] else picked -= labels[i]
+            }
+            .setPositiveButton("OK") { _, _ -> onPicked(picked) }
+            .setNeutralButton("All classes") { _, _ -> onPicked(emptySet()) }
+            .setNegativeButton("Cancel", null).show()
     }
 
     private fun saveConfig() {
@@ -311,7 +356,7 @@ class MainActivity : AppCompatActivity() {
                 "${det.backend} · ${det.inputW}px · model ${det.lastInferMs} ms" +
                 " · $threadTxt" +
                 " · conv:${if (det.legacyConversion) "LEGACY" else "bulk"}\n" +
-                perf.stageSummary() + "\n" +
+                filterText() + perf.stageSummary() + "\n" +
                 perf.summary() + "\n" + uploader.lastStatus +
                 (if (s.anpr) "\n" + anpr.status() else "") + detectorNote
             runOnUiThread {
@@ -620,6 +665,12 @@ class MainActivity : AppCompatActivity() {
         val people = field("Person classes", s.personClasses.joinToString(", "))
         val dwell = field("Dwell alert (seconds)", s.dwellAlertSec.toString(), InputType.TYPE_CLASS_NUMBER)
         val idle = field("Forklift idle after (seconds)", s.idleSec.toString(), InputType.TYPE_CLASS_NUMBER)
+        var chosen = s.trackClasses
+        fun chosenText() = "Classes to track: " + if (chosen.isEmpty()) "all" else chosen.sorted().joinToString(", ")
+        val classesButton = android.widget.Button(this).apply { text = chosenText(); form.addView(this) }
+        classesButton.setOnClickListener { pickClasses(chosen) { chosen = it; classesButton.text = chosenText() } }
+        val keep = field("Minimum confidence to keep a track, 10-90 % (10 = off; try 40 if you see false objects)",
+            s.keepPercent.toString(), InputType.TYPE_CLASS_NUMBER)
         val reidBox = CheckBox(this).apply { text = "Experimental: appearance re-identification"; isChecked = s.reid; form.addView(this) }
         val anprBox = CheckBox(this).apply { text = "Read number plates (Indian plates, fixed gate camera)"; isChecked = s.anpr; form.addView(this) }
         form.addView(TextView(this).apply {
@@ -659,8 +710,13 @@ class MainActivity : AppCompatActivity() {
                     idleSec = idle.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: s.idleSec,
                     reid = reidBox.isChecked,
                     anpr = anprBox.isChecked,
+                    trackClasses = chosen,
+                    keepPercent = keep.text.toString().toIntOrNull()?.coerceIn(10, 90) ?: s.keepPercent,
                 )
                 saveConfig()
+                if (settings.trackClasses != s.trackClasses || settings.keepPercent != s.keepPercent) restartTracking()
+                if (settings.anpr && chosen.isNotEmpty() && chosen.none { it in setOf("car", "truck", "bus") || it in settings.vehicleClasses })
+                    Toast.makeText(this, "Number plates need car, truck or bus in the classes to track", Toast.LENGTH_LONG).show()
                 if (settings.anpr != s.anpr) startCamera()   // rebind with or without the photo use case
                 uploader.kick()
             }.setNegativeButton("Cancel", null).show()

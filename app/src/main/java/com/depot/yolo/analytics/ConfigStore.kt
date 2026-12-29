@@ -46,6 +46,8 @@ class ConfigStore(context: Context) {
             countsSince = o.optLong("countsSince", d.countsSince),
             modelId = o.optString("modelId", d.modelId),
             anpr = o.optBoolean("anpr", d.anpr),
+            trackClasses = set(o.optString("trackClasses", "")),
+            keepPercent = o.optInt("keepPercent", d.keepPercent),
         )
     }.getOrDefault(Settings())
 
@@ -69,6 +71,7 @@ class ConfigStore(context: Context) {
             .put("dwellAlertSec", s.dwellAlertSec).put("idleSec", s.idleSec)
             .put("reid", s.reid).put("heatmap", s.heatmap).put("countsSince", s.countsSince)
             .put("modelId", s.modelId).put("anpr", s.anpr)
+            .put("trackClasses", s.trackClasses.joinToString(",")).put("keepPercent", s.keepPercent)
         prefs.edit().putString(KEY_LINES, la.toString()).putString(KEY_ZONES, za.toString())
             .putString(KEY_SETTINGS, so.toString()).apply()
     }

@@ -52,7 +52,8 @@ class YoloDetector(
 
     val usingCustomModel: Boolean = customModel != null
 
-    private val labels: List<String> =
+    /** Class names of the loaded model. */
+    val labels: List<String> =
         (if (customLabels != null) customLabels.bufferedReader().readLines()
         else context.assets.open(labelFile).bufferedReader().readLines()).map { it.trim() }.filter { it.isNotBlank() }
 
