@@ -47,6 +47,7 @@ import com.depot.yolo.data.formatCounts
 import com.depot.yolo.databinding.ActivityMainBinding
 import com.depot.yolo.pipeline.FramePipeline
 import com.depot.yolo.source.CameraFrameSource
+import com.depot.yolo.source.DecoderBenchmark
 import com.depot.yolo.source.Frame
 import com.depot.yolo.track.ByteTracker
 import java.io.File
@@ -128,6 +129,47 @@ class MainActivity : AppCompatActivity() {
                 pickLabels.launch(arrayOf("*/*"))
             }
         }
+
+    private val pickBenchmarkVideo =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) runDecoderBenchmark(uri) }
+
+    /**
+     * Phase 2.1 WP2: measures how fast this tablet decodes a video. The camera is released meanwhile so it does
+     * not distort the numbers. Frames go only to the detector: no tracking, events, counts or sync.
+     */
+    private fun runDecoderBenchmark(uri: Uri) {
+        cameraSource.stop()
+        val wait = AlertDialog.Builder(this).setTitle("Video decoder test").setMessage("Opening…").setCancelable(false).show()
+        ioExecutor.execute {
+            val report = try {
+                DecoderBenchmark(this, uri).run(stepMs = 100, detect = { frame ->
+                    // The detector and its GPU delegate belong to the analysis thread.
+                    cameraExecutor.submit(java.util.concurrent.Callable {
+                        val d = detector ?: createDetector() ?: error("No detection model")
+                        val t = System.nanoTime(); d.detect(frame); (System.nanoTime() - t) / 1e6
+                    }).get()
+                }, progress = { text -> runOnUiThread { wait.setMessage(text) } })
+            } catch (e: Exception) {
+                Log.e(TAG, "Decoder test failed", e)
+                DecoderBenchmark.Report("FAILED: ${e.message ?: e.javaClass.simpleName}\n\nIf this is an iPhone video, record with " +
+                    "Settings > Camera > Formats > Most Compatible (H.264).", null)
+            }
+            Log.i(TAG, "Decoder test\n${report.text}")
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                wait.dismiss()
+                val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+                box.addView(TextView(this).apply { text = "Model: ${activeModel.title}\n${report.text}"; textSize = 13f; setTextIsSelectable(true) })
+                report.firstFrame?.let { f ->
+                    box.addView(TextView(this).apply { text = "First frame (must be upright):" })
+                    box.addView(ImageView(this).apply { setImageBitmap(f); adjustViewBounds = true; maxHeight = dp(260) })
+                }
+                AlertDialog.Builder(this).setTitle("Video decoder test").setView(ScrollView(this).apply { addView(box) })
+                    .setPositiveButton("Close", null).show()
+                startCamera()
+            }
+        }
+    }
 
     // ---- lifecycle ------------------------------------------------------------------------
 
@@ -590,6 +632,10 @@ class MainActivity : AppCompatActivity() {
         form.addView(android.widget.Button(this).apply {
             text = "Import custom model (.tflite + labels.txt)"
             setOnClickListener { pickModel.launch(arrayOf("*/*")) }
+        })
+        form.addView(android.widget.Button(this).apply {
+            text = "Video decoder speed test"
+            setOnClickListener { pickBenchmarkVideo.launch(arrayOf("video/*")) }
         })
         form.addView(android.widget.Button(this).apply {
             text = "Delete custom model"
