@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- A warehouse box inside a detection frame. -->
+    <path android:fillColor="#FFD08A" android:pathData="M54,40 L67,46.8 L54,53.6 L41,46.8 Z" />
+    <path android:fillColor="#F59E2E" android:pathData="M41,46.8 L54,53.6 V69 L41,62.2 Z" />
+    <path android:fillColor="#D97A12" android:pathData="M67,46.8 L54,53.6 V69 L67,62.2 Z" />
+    <path android:fillColor="#FFF3DC" android:pathData="M47.5,43.4 L60.5,50.2 V56 L57,57.8 V52.03 L44,45.23 Z" />
+    <path android:strokeColor="#5EEAD4" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M34,44 V38 Q34,33.5 38.5,33.5 H44 M64,33.5 H69.5 Q74,33.5 74,38 V44 M74,64 V70 Q74,74.5 69.5,74.5 H64 M44,74.5 H38.5 Q34,74.5 34,70 V64" />
+</vector>
