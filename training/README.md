@@ -1,0 +1,18 @@
+# Teach the detector new objects
+
+[Open the notebook in Google Colab](https://colab.research.google.com/github/chetannaik54/depot-yolo-app/blob/ccr-d2717054-w367q2/training/teach_model.ipynb) and follow its five steps.
+
+| File | Purpose |
+|---|---|
+| `objects.txt` | Objects of the model and the words the labelling AI looks for |
+| `teach_model.ipynb` | Runs everything on a free online GPU, with your data in your own Google Drive |
+| `review.html` | Correct the AI's boxes. Works offline; sends nothing anywhere |
+| `pipeline.py` | The steps themselves: `prelabel` and `train` |
+
+**Never put footage, labels or client names in this public repository.**
+
+- Photos of one scene are never split between training and testing, because near-identical pictures would make the score look better than it is.
+  At least three different places, videos or times are needed.
+- The labelling AI's guesses are only a start: it has not been measured on warehouse footage. Unreviewed labels are never used.
+- Another object group = a copy of this folder with its own `objects.txt` and its own Drive folder.
+- Ultralytics YOLO is AGPL-3.0; closed-source commercial use needs their Enterprise licence.

@@ -1,0 +1,17 @@
+name: Training tests
+
+on:
+  push:
+    paths: ["training/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install -q numpy opencv-python-headless
+          /tmp/v/bin/python training/test_pipeline.py

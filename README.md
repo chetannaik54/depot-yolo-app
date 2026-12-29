@@ -19,7 +19,7 @@ anyone who has it can sign an APK your tablet would accept. If the repository be
 Settings → *Collect training photos*: pick or name an object, then *Photo*, or *Auto* while walking around it (a photo is
 taken when the view changes). Detection, counting and alerts are paused. Photos are saved without boxes, one folder per
 object, in the app's private storage; *Export zip* saves them where you choose. Uninstalling the app deletes them.
-Use *Background* for places without any object. Keep the photos out of this public repository.
+Use *Background* for places without any object. To turn photos into a model, see [`training/`](training/README.md). Keep the photos out of this public repository.
 
 ## Validation status (read this first)
 

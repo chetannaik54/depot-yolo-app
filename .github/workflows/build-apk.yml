@@ -3,6 +3,8 @@ name: Build APK
 on:
   push:
     branches: [ccr-d2717054-w367q2, main]
+    # No new app version (and no download on the tablet) when only these change.
+    paths-ignore: ["training/**", "docs/**", "**.md", ".github/workflows/training-tests.yml"]
   workflow_dispatch:
 
 permissions:

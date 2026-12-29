@@ -1,0 +1,384 @@
+"""Teach the detector new objects: pre-label -> review -> train -> export.
+
+  python pipeline.py prelabel WORK            raw photos/videos -> WORK/batches/NAME + a zip to review
+  python pipeline.py train WORK [--epochs N]  reviewed labels   -> WORK/models/NAME with a test report
+
+WORK is a private folder (e.g. on Google Drive), never this repository. It contains:
+  raw/        what you put in: photos and videos, one sub-folder per camera or place
+  batches/    made by prelabel; to-review-*.zip goes into review.html
+  reviewed/   the reviewed-*.zip files that review.html gives back
+"""
+import argparse
+import csv
+import io
+import os
+import random
+import re
+import shutil
+import sys
+import time
+import zipfile
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+VIDEOS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm", ".3gp"}
+MAX_SIDE = 1920
+ASSETS = "https://github.com/ultralytics/assets/releases/download/v8.4.0"
+
+
+def read_objects(path=HERE / "objects.txt"):
+    """[(name, phrases, coco class names)] in model order."""
+    out = []
+    for line in Path(path).read_text().splitlines():
+        if "=" not in line or line.lstrip().startswith("#"):
+            continue
+        name, rest = (p.strip() for p in line.split("=", 1))
+        coco = rest.startswith("@coco:")
+        words = [w.strip() for w in rest.removeprefix("@coco:").split(",") if w.strip()]
+        out.append((name, [] if coco else words, words if coco else []))
+    assert out and len({n for n, _, _ in out}) == len(out), "objects.txt: names must be unique"
+    return out
+
+
+# ---- collecting frames -----------------------------------------------------------------------
+
+def shrink(img):
+    s = MAX_SIDE / max(img.shape[:2])
+    return cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else img
+
+
+def view(img):
+    """Tiny brightness map without overall brightness, to recognise near-identical frames."""
+    g = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (32, 24), interpolation=cv2.INTER_AREA).astype(np.float32)
+    return g - g.mean()
+
+
+def safe(text):
+    return re.sub(r"[^A-Za-z0-9-]+", "_", text).strip("_") or "x"
+
+
+def scene_of(rel):
+    """Photos taken together must stay together when the data is split (see split_groups)."""
+    folder = safe(str(rel.parent)) if str(rel.parent) != "." else "root"
+    m = re.search(r"(\d{13})$", rel.stem)          # the app names photos object_<milliseconds>
+    return f"{folder}@{int(m.group(1)) // 120_000}" if m else f"{folder}@{safe(re.sub(r'[ _-]?[(]?[0-9]+[)]?$', '', rel.stem))}"
+
+
+def frames(raw, done, every_s, min_change):
+    """Yields (source, name, scene, image) for new material, skipping frames that barely differ."""
+    files = sorted(p for p in raw.rglob("*") if p.suffix.lower() in IMAGES | VIDEOS)
+    last = {}
+    for p in files:
+        rel = p.relative_to(raw)
+        if rel.as_posix() in done:
+            continue
+        base = safe(rel.with_suffix("").as_posix())
+        if p.suffix.lower() in IMAGES:
+            img = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                print(f"  ! unreadable, skipped: {rel}")
+                continue
+            v, key = view(img), rel.parent
+            if key in last and np.abs(v - last[key]).mean() < min_change:
+                continue
+            last[key] = v
+            yield rel.as_posix(), base, scene_of(rel), shrink(img)
+        else:
+            cap = cv2.VideoCapture(str(p))
+            fps = cap.get(cv2.CAP_PROP_FPS) or 25
+            step, i, prev, found = max(1, round(fps * every_s)), 0, None, 0
+            while cap.grab():
+                if i % step == 0:
+                    ok, img = cap.retrieve()
+                    if ok:
+                        v = view(img)
+                        if prev is None or np.abs(v - prev).mean() >= min_change:
+                            prev, found = v, found + 1
+                            # A long recording is cut into 2-minute scenes.
+                            yield rel.as_posix(), f"{base}_f{i:07d}", f"{base}@{int(i / fps // 120)}", shrink(img)
+                i += 1
+            cap.release()
+            if not found:
+                print(f"  ! no frames could be read: {rel}")
+
+
+# ---- pre-labelling ---------------------------------------------------------------------------
+
+def iou(a, b):
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    return w * h / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - w * h)
+
+
+def merge(special, common, vehicles):
+    """Joins both models' boxes [(class, score, xyxy)]. One box per object: the best score wins among special
+    objects, and a special object beats the standard model's guess (it calls forklifts and tractors "truck")."""
+    kept = []
+    for d in sorted(special, key=lambda d: -d[1]):
+        if all(iou(d[2], k[2]) < 0.6 for k in kept):
+            kept.append(d)
+    machines = list(kept)
+    for d in sorted(common, key=lambda d: -d[1]):
+        if d[0] in vehicles and any(iou(d[2], m[2]) > 0.5 for m in machines):
+            continue
+        if all(k[0] != d[0] or iou(d[2], k[2]) < 0.6 for k in kept):
+            kept.append(d)
+    return kept
+
+
+class Labeller:
+    def __init__(self, objects, word_model="yoloe-26l-seg.pt", coco_model="yolo26x.pt", imgsz=1280):
+        from ultralytics import YOLO, YOLOE
+        self.imgsz = imgsz
+        self.phrase_class = [i for i, (_, ph, _) in enumerate(objects) for _ in ph]
+        phrases = [p for _, ph, _ in objects for p in ph]
+        self.words = None
+        if phrases:
+            if not Path("mobileclip2_b.ts").exists():       # Ultralytics 8.4.0 does not fetch it by itself
+                import urllib.request
+                urllib.request.urlretrieve(f"{ASSETS}/mobileclip2_b.ts", "mobileclip2_b.ts")
+            self.words = YOLOE(word_model)
+            self.words.set_classes(phrases, self.words.get_text_pe(phrases))
+        self.coco = YOLO(coco_model)
+        by_name = {n: i for i, n in self.coco.names.items()}
+        self.coco_class = {by_name[w]: i for i, (_, _, ws) in enumerate(objects) for w in ws}
+        self.vehicles = {i for c, i in self.coco_class.items() if self.coco.names[c] != "person"}
+
+    def __call__(self, img):
+        def boxes(model, conf, to_class, **kw):
+            r = model.predict(img, imgsz=self.imgsz, conf=conf, verbose=False, **kw)[0].boxes
+            return [(to_class(int(c)), float(s), tuple(map(float, b))) for c, s, b in zip(r.cls, r.conf, r.xyxy)]
+        special = boxes(self.words, 0.2, lambda c: self.phrase_class[c]) if self.words else []
+        common = boxes(self.coco, 0.3, self.coco_class.get, classes=list(self.coco_class))
+        return merge(special, common, self.vehicles)
+
+
+def to_yolo(dets, w, h):
+    return "".join(f"{c} {(b[0] + b[2]) / 2 / w:.6f} {(b[1] + b[3]) / 2 / h:.6f} {(b[2] - b[0]) / w:.6f} {(b[3] - b[1]) / h:.6f}\n"
+                   for c, _, b in dets)
+
+
+def read_manifests(work):
+    rows = []
+    for m in sorted((work / "batches").glob("*/manifest.csv")):
+        with open(m, newline="") as f:
+            rows += [dict(r, batch=m.parent) for r in csv.DictReader(f)]
+    return rows
+
+
+def prelabel(work, every_s=2.0, min_change=4.0, limit=1000, labeller=None):
+    objects = read_objects()
+    raw = work / "raw"
+    raw.mkdir(parents=True, exist_ok=True)
+    known = read_manifests(work)
+    done, taken = {r["source"] for r in known}, {r["name"] for r in known}
+    todo = frames(raw, done, every_s, min_change)
+    first = next(todo, None)
+    if first is None:
+        print(f"Nothing new in {raw}")
+        return None
+    labeller = labeller or Labeller(objects)
+    batch = time.strftime("%Y%m%d-%H%M%S")
+    stamp, n = batch, 1
+    while (work / "batches" / batch).exists():
+        n += 1
+        batch = f"{stamp}-{n}"
+    tmp = work / "batches" / f".{batch}"
+    (tmp / "images").mkdir(parents=True)
+    count, rows, zbytes = Counter(), [], work / "batches" / f"to-review-{batch}.zip"
+    part = zbytes.with_suffix(".part")
+    with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("classes.txt", "\n".join(n for n, _, _ in objects) + "\n")
+        item = first
+        while item is not None:
+            source, name, scene, img = item
+            while name in taken:
+                name += "_"
+            taken.add(name)
+            ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            assert ok
+            dets = labeller(img)
+            count.update(objects[c][0] for c, _, _ in dets)
+            (tmp / "images" / f"{name}.jpg").write_bytes(jpg.tobytes())
+            z.writestr(f"images/{name}.jpg", jpg.tobytes())
+            z.writestr(f"labels/{name}.txt", to_yolo(dets, img.shape[1], img.shape[0]))
+            rows.append((source, name, scene))
+            if len(rows) % 25 == 0:
+                print(f"  {len(rows)} images…", flush=True)
+            item = next(todo, None)
+            # Stop between files, so a video is never half processed.
+            if item is not None and len(rows) >= limit and item[0] != source:
+                print(f"Stopped at {len(rows)} images; run again for the rest.")
+                break
+    with open(tmp / "manifest.csv", "w", newline="") as f:
+        csv.writer(f).writerows([("source", "name", "scene"), *rows])
+    part.rename(zbytes)
+    tmp.rename(tmp.with_name(batch))
+    print(f"\n{len(rows)} images ready: {zbytes}\nFound by the AI (check them!):")
+    for n, _, _ in objects:
+        print(f"  {n:16s} {count[n]}")
+    return zbytes
+
+
+# ---- training --------------------------------------------------------------------------------
+
+def read_reviews(work, n_classes):
+    """image name -> label text, from every reviewed zip; the newest review of an image wins."""
+    out = {}
+    names = [n for n, _, _ in read_objects()]
+    for z in sorted((work / "reviewed").glob("*.zip"), key=lambda p: p.stat().st_mtime):
+        with zipfile.ZipFile(z) as f:
+            classes = f.read("classes.txt").decode().split("\n")[:-1]
+            assert classes == names[: len(classes)], f"{z.name} was made with a different objects.txt"
+            for n in f.namelist():
+                if n.startswith("labels/") and n.endswith(".txt"):
+                    text = f.read(n).decode()
+                    for line in text.splitlines():
+                        c, *xywh = line.split()
+                        assert 0 <= int(c) < n_classes and len(xywh) == 4 and all(0 <= float(v) <= 1 for v in xywh), f"{z.name}:{n}: {line}"
+                    out[Path(n).stem] = text
+    return out
+
+
+def split_groups(scenes, classes_in, seed=0, tries=400):
+    """Splits images into train/val/test (70/15/15) by whole scenes.
+
+    Neighbouring frames look almost the same. If one is trained on and the other tested, the score only shows
+    memory. Among many random splits, the one that puts every object in all three parts is chosen.
+    """
+    groups = defaultdict(list)
+    for name, scene in scenes.items():
+        groups[scene].append(name)
+    assert len(groups) >= 3, "At least 3 different scenes (places, videos or times) are needed for an honest test"
+    total, want = len(scenes), {"test": 0.15, "val": 0.15}
+    everything = set().union(*classes_in.values()) if classes_in else set()
+    best, rng = None, random.Random(seed)
+    for _ in range(tries):
+        order = sorted(groups)
+        rng.shuffle(order)
+        parts = {"test": [], "val": [], "train": []}
+        for g in order:
+            part = next((p for p in ("test", "val") if len(parts[p]) < want[p] * total), "train")
+            parts[part] += groups[g]
+        if not all(parts.values()):
+            continue
+        missing = sum(len(everything - set().union(*(classes_in[n] for n in p))) * (3 if k == "train" else 1) for k, p in parts.items())
+        off = sum(abs(len(parts[p]) / total - f) for p, f in want.items())
+        if best is None or (missing, off) < best[0]:
+            best = ((missing, off), parts)
+    return best[1]
+
+
+def build_dataset(work, out, seed=0):
+    objects = read_objects()
+    labels = read_reviews(work, len(objects))
+    where = {r["name"]: r for r in read_manifests(work)}
+    lost = [n for n in labels if n not in where]
+    assert not lost, f"{len(lost)} reviewed images are missing from batches/, e.g. {lost[:3]}"
+    assert labels, "No reviewed labels yet: put the reviewed-*.zip files into reviewed/"
+    classes_in = {n: {int(line.split()[0]) for line in t.splitlines()} for n, t in labels.items()}
+    parts = split_groups({n: where[n]["scene"] for n in labels}, classes_in, seed)
+    shutil.rmtree(out, ignore_errors=True)
+    for part, names in parts.items():
+        for sub in ("images", "labels"):
+            (out / sub / part).mkdir(parents=True)
+        for n in names:
+            shutil.copy(where[n]["batch"] / "images" / f"{n}.jpg", out / "images" / part)
+            (out / "labels" / part / f"{n}.txt").write_text(labels[n])
+    names = [n for n, _, _ in objects]
+    (out / "data.yaml").write_text(f"path: {out.resolve()}\ntrain: images/train\nval: images/val\ntest: images/test\n"
+                                   "names:\n" + "".join(f"  {i}: {n}\n" for i, n in enumerate(names)))
+    counts = {p: Counter(names[int(line.split()[0])] for n in ns for line in labels[n].splitlines()) for p, ns in parts.items()}
+    return names, parts, counts
+
+
+def report_text(names, parts, counts, metrics, seconds):
+    """Plain-language results on the test scenes, which training never saw."""
+    row = {int(c): i for i, c in enumerate(metrics.box.ap_class_index)} if metrics is not None else {}
+    lines = [f"Trained on {len(parts['train'])} images, tuned on {len(parts['val'])}, tested on {len(parts['test'])} from scenes it never saw "
+             f"({seconds / 60:.0f} min).", "",
+             "Found = share of real objects it finds. Correct = share of its detections that are right.", "",
+             f"{'object':16s} {'trained on':>10s} {'tested on':>10s} {'found':>7s} {'correct':>8s}  verdict"]
+    for i, n in enumerate(names):
+        tr, te = counts["train"][n], counts["test"][n]
+        if i in row and te:
+            p, r = float(metrics.box.p[row[i]]), float(metrics.box.r[row[i]])
+            verdict = ("too few test examples to trust" if te < 30 else "good" if min(p, r) >= 0.9 else
+                       "usable, collect more" if min(p, r) >= 0.75 else "weak, needs more varied photos")
+            lines.append(f"{n:16s} {tr:10d} {te:10d} {r:7.0%} {p:8.0%}  {verdict}")
+        else:
+            lines.append(f"{n:16s} {tr:10d} {te:10d} {'-':>7s} {'-':>8s}  {'no examples yet' if not tr else 'not tested: only in the training scenes'}")
+    return "\n".join(lines) + "\n"
+
+
+def export(weights, imgsz, out):
+    """TFLite for the app (same boxes-only format as its built-in models) and ONNX for a server."""
+    from ultralytics import YOLO
+    sys.path.insert(0, str(HERE.parent / "tools"))
+    from export_models import verify
+    model = YOLO(weights)
+    head = model.model.model[-1]
+    n = head.nc
+    if getattr(head, "end2end", False):
+        del head.one2one_cv2, head.one2one_cv3
+    model.export(format="tflite", imgsz=imgsz)
+    folder = Path(weights).parent
+    built = list(folder.glob("*_saved_model/*_float32.tflite"))
+    assert len(built) == 1, built
+    verify(str(built[0]), imgsz, n)
+    shutil.copy(built[0], out / "model.tflite")
+    shutil.copy(next(folder.glob("*.onnx")), out / "model.onnx")
+
+
+def train(work, epochs=100, imgsz=640, base="yolo26n.pt", batch=16, scratch=None):
+    import torch
+    from ultralytics import YOLO
+    start = time.time()
+    scratch = Path(scratch or "run").resolve()
+    names, parts, counts = build_dataset(work, scratch / "data")
+    print({p: len(n) for p, n in parts.items()}, "images; objects in training:", dict(counts["train"]), flush=True)
+    if not torch.cuda.is_available():
+        print("! No GPU found: this will be very slow. In Colab choose Runtime > Change runtime type > T4 GPU.")
+    model = YOLO(base)
+    model.train(data=str(scratch / "data/data.yaml"), epochs=epochs, imgsz=imgsz, batch=batch, patience=30,
+                project=str(scratch), name="train", exist_ok=True, plots=True, seed=0)
+    weights = scratch / "train/weights/best.pt"
+    metrics = YOLO(weights).val(data=str(scratch / "data/data.yaml"), split="test", imgsz=imgsz, project=str(scratch), name="test", exist_ok=True)
+    out = work / "models" / time.strftime("%Y%m%d-%H%M%S")
+    out.mkdir(parents=True)
+    text = report_text(names, parts, counts, metrics, time.time() - start)
+    (out / "report.txt").write_text(text)
+    (out / "labels.txt").write_text("\n".join(names) + "\n")
+    shutil.copy(weights, out / "model.pt")
+    for pic in (scratch / "test").glob("*_pred.jpg"):       # test photos with its boxes drawn on them
+        shutil.copy(pic, out)
+    print("\n" + text, flush=True)
+    export(str(weights), imgsz, out)
+    print(f"Saved to {out}\nTablet: import model.tflite and labels.txt. Server: model.pt or model.onnx.")
+    return out
+
+
+if __name__ == "__main__":
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    s = a.add_subparsers(dest="step", required=True)
+    p = s.add_parser("prelabel")
+    p.add_argument("work", type=Path)
+    p.add_argument("--every", type=float, default=2.0, help="seconds between video frames")
+    p.add_argument("--limit", type=int, default=1000)
+    t = s.add_parser("train")
+    t.add_argument("work", type=Path)
+    t.add_argument("--epochs", type=int, default=100)
+    t.add_argument("--imgsz", type=int, default=640)
+    t.add_argument("--base", default="yolo26n.pt")
+    t.add_argument("--batch", type=int, default=16)
+    o = a.parse_args()
+    if o.step == "prelabel":
+        prelabel(o.work, o.every, limit=o.limit)
+    else:
+        train(o.work, o.epochs, o.imgsz, o.base, o.batch)

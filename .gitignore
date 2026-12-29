@@ -18,3 +18,4 @@ build/
 *.jks
 *.keystore
 signing-key*
+__pycache__/

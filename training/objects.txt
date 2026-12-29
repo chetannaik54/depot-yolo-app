@@ -1,0 +1,17 @@
+# Material-handling model: one line per object, in the order the model numbers them.
+#   name = phrases the labelling AI looks for        (or)   name = @coco: class, class
+# "@coco" objects are found with a standard model, which is better at common things.
+# Never reorder or remove lines once photos have been reviewed; add new objects at the end.
+person = @coco: person
+two-wheeler = @coco: motorcycle, bicycle
+car = @coco: car
+bus = @coco: bus
+truck = @coco: truck
+forklift = forklift, forklift truck
+reach truck = reach truck, warehouse reach truck
+pallet jack = pallet jack, hand pallet truck, electric pallet truck
+stacker = pallet stacker, walkie stacker
+hand trolley = hand trolley, platform trolley, hand truck
+tractor trolley = tractor with trailer, farm tractor
+pallet = wooden pallet, plastic pallet
+carton = cardboard box, carton

@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Review boxes</title>
+<style>
+  :root { color-scheme: dark; --bg:#0f1626; --panel:#18223a; --line:#2b3a5e; --text:#e8edf8; --dim:#9aa8c7; --go:#2dd4a7; }
+  * { box-sizing: border-box; }
+  body { margin:0; height:100dvh; display:flex; flex-direction:column; background:var(--bg); color:var(--text); font:15px system-ui, sans-serif; }
+  header, footer { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:8px 12px; background:var(--panel); }
+  header b { font-size:16px; } .grow { flex:1; } .dim { color:var(--dim); }
+  main { flex:1; min-height:0; display:flex; }
+  #stage { flex:1; min-width:0; position:relative; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; touch-action:none; cursor:crosshair; }
+  aside { width:210px; overflow:auto; padding:10px; background:var(--panel); border-left:1px solid var(--line); }
+  button { font:inherit; color:var(--text); background:#243252; border:1px solid var(--line); border-radius:8px; padding:9px 13px; min-height:42px; cursor:pointer; }
+  button:disabled { opacity:.4; } button.go { background:var(--go); color:#05251c; border-color:var(--go); font-weight:600; }
+  button.on { outline:2px solid #fff; }
+  .cls { display:flex; width:100%; align-items:center; gap:8px; margin-bottom:6px; text-align:left; padding:7px 9px; min-height:38px; }
+  .sw { width:14px; height:14px; border-radius:4px; flex:none; } kbd { margin-left:auto; color:var(--dim); font:12px system-ui; }
+  #start { margin:auto; max-width:620px; padding:24px; line-height:1.55; }
+  #start label { display:inline-block; margin:12px 0; padding:13px 20px; border-radius:8px; background:var(--go); color:#05251c; font-weight:600; cursor:pointer; }
+  #start input { display:none; } [hidden] { display:none !important; } #err { color:#ff9d9d; }
+  @media (max-width:760px) { aside { width:132px; padding:6px; } kbd { display:none; } }
+</style>
+</head>
+<body>
+<div id="start">
+  <h2>Review the AI's boxes</h2>
+  <p>Open the <b>to-review-….zip</b> made by the labelling step. Everything stays on this device: this page sends nothing to the internet.</p>
+  <label>Open zip<input type="file" id="file" accept=".zip"></label>
+  <p id="err"></p>
+  <p class="dim">For each photo: delete wrong boxes, fix loose ones, add missing ones, then press <b>Looks right</b>.
+  <b>Box every object you can recognise</b>, even if partly hidden; an unmarked one teaches the model to ignore it.
+  A photo with no objects is useful too: just press <b>Looks right</b>. Progress is saved as you go.</p>
+</div>
+<header id="top" hidden>
+  <b id="pos"></b><span id="state" class="dim"></span><span class="grow"></span>
+  <span id="total" class="dim"></span>
+  <button id="todo">Next unreviewed</button><button id="save" class="go">Save reviewed zip</button>
+</header>
+<main id="main" hidden>
+  <div id="stage"><canvas id="c"></canvas></div>
+  <aside><div class="dim" style="margin-bottom:8px">Object of the selected or next box</div><div id="classes"></div></aside>
+</main>
+<footer id="bottom" hidden>
+  <button id="prev">‹ Back</button><button id="skip">Skip photo</button>
+  <button id="draw">New box</button><button id="del">Delete box</button><button id="undo">Undo</button>
+  <button id="zin">Zoom +</button><button id="zout">Zoom −</button>
+  <span class="grow"></span><button id="ok" class="go">Looks right ›</button>
+</footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const S = { classes:[], items:[], i:0, boxes:[], sel:-1, cls:0, undo:[], draw:false, review:{}, key:"", zipName:"" };
+let img = null, view = { s:1, x:0, y:0 }, fit = 1;
+const color = c => `hsl(${(c * 47 + 20) % 360} 90% 60%)`;
+
+// ---- zip reading (stored or deflated) and writing (stored) ----
+async function readZip(file) {
+  const tail = new DataView(await file.slice(Math.max(0, file.size - 65557)).arrayBuffer());
+  let e = tail.byteLength - 22; while (e >= 0 && tail.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw Error("This is not a complete zip file");
+  const n = tail.getUint16(e + 10, true), size = tail.getUint32(e + 12, true), off = tail.getUint32(e + 16, true);
+  if (off === 0xffffffff || n === 0xffff) throw Error("This zip is over 4 GB. Label fewer photos at a time (--limit).");
+  const dir = new DataView(await file.slice(off, off + size).arrayBuffer()), out = new Map(), dec = new TextDecoder();
+  for (let p = 0, k = 0; k < n; k++) {
+    const nl = dir.getUint16(p + 28, true), name = dec.decode(new Uint8Array(dir.buffer, p + 46, nl));
+    out.set(name, { method: dir.getUint16(p + 10, true), size: dir.getUint32(p + 20, true), at: dir.getUint32(p + 42, true) });
+    p += 46 + nl + dir.getUint16(p + 30, true) + dir.getUint16(p + 32, true);
+  }
+  return { names: [...out.keys()], async blob(name, type) {
+    const f = out.get(name), h = new DataView(await file.slice(f.at, f.at + 30).arrayBuffer());
+    const from = f.at + 30 + h.getUint16(26, true) + h.getUint16(28, true), raw = file.slice(from, from + f.size, type);
+    if (f.method === 0) return raw;
+    return new Response(raw.stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob();
+  } };
+}
+const CRC = Uint32Array.from({ length:256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n; });
+const crc = d => { let c = ~0; for (const b of d) c = CRC[(c ^ b) & 255] ^ (c >>> 8); return ~c >>> 0; };
+function writeZip(files) {
+  const enc = new TextEncoder(), parts = [], dir = []; let at = 0;
+  for (const [name, text] of files) {
+    const n = enc.encode(name), d = enc.encode(text), h = new DataView(new ArrayBuffer(30)), c = new DataView(new ArrayBuffer(46)), sum = crc(d);
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(12, 33, true); h.setUint32(14, sum, true); h.setUint32(18, d.length, true); h.setUint32(22, d.length, true); h.setUint16(26, n.length, true);
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(14, 33, true); c.setUint32(16, sum, true); c.setUint32(20, d.length, true); c.setUint32(24, d.length, true); c.setUint16(28, n.length, true); c.setUint32(42, at, true);
+    parts.push(h.buffer, n, d); dir.push(c.buffer, n); at += 30 + n.length + d.length;
+  }
+  const size = dir.reduce((s, x) => s + x.byteLength, 0), e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, size, true); e.setUint32(16, at, true);
+  return new Blob([...parts, ...dir, e.buffer], { type:"application/zip" });
+}
+
+// ---- labels: [class, x1, y1, x2, y2] as fractions of the photo ----
+const parse = t => t.split("\n").filter(Boolean).map(l => { const [c, x, y, w, h] = l.split(" ").map(Number); return [c, x - w / 2, y - h / 2, x + w / 2, y + h / 2]; });
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const format = bs => bs.map(([c, a, b, d, e]) => { a = clamp(a); b = clamp(b); d = clamp(d); e = clamp(e);
+  return [c, ...[(a + d) / 2, (b + e) / 2, d - a, e - b].map(v => v.toFixed(6))].join(" ") + "\n"; }).join("");
+
+$("file").onchange = async ev => {
+  const f = ev.target.files[0]; if (!f) return;
+  try {
+    S.zip = await readZip(f);
+    if (!S.zip.names.includes("classes.txt")) throw Error("This zip was not made by the labelling step");
+    S.classes = (await (await S.zip.blob("classes.txt")).text()).split("\n").filter(Boolean);
+    S.items = S.zip.names.filter(n => n.startsWith("images/")).sort();
+    if (!S.items.length) throw Error("There are no photos in this zip");
+    S.zipName = f.name; S.key = "review:" + f.name + ":" + f.size;
+    S.review = JSON.parse(localStorage.getItem(S.key) || "{}");
+    $("start").hidden = true; for (const id of ["top", "main", "bottom"]) $(id).hidden = false;
+    $("classes").innerHTML = "";
+    S.classes.forEach((n, c) => { const b = document.createElement("button"); b.className = "cls";
+      const sw = document.createElement("span"); sw.className = "sw"; sw.style.background = color(c); b.append(sw, n);
+      if (c < 9) { const k = document.createElement("kbd"); k.textContent = c + 1; b.append(k); }
+      b.onclick = () => pick(c); $("classes").append(b); });
+    pick(0); const first = S.items.findIndex(n => !S.review[id(n)]); await go(first < 0 ? 0 : first);
+  } catch (e) { $("err").textContent = e.message; }
+};
+const id = n => n.slice(7).replace(/\.[^.]+$/, "");
+const current = () => id(S.items[S.i]);
+
+function store() {
+  try { localStorage.setItem(S.key, JSON.stringify(S.review)); }
+  catch { alert("This browser cannot store more progress. Save the reviewed zip now."); }
+}
+async function go(i) {
+  if (i < 0 || i >= S.items.length) return;
+  const token = S.loading = {}; S.i = i;
+  const name = current(), r = S.review[name];
+  const text = r && r.t !== undefined ? r.t : S.zip.names.includes(`labels/${name}.txt`) ? await (await S.zip.blob(`labels/${name}.txt`)).text() : "";
+  const bmp = await createImageBitmap(await S.zip.blob(S.items[i], "image/jpeg"));
+  if (S.loading !== token) return;                    // the user already moved on
+  img = bmp; S.boxes = parse(text); S.sel = -1; S.undo = []; S.draw = false; view.s = 1; refit(); status();
+}
+function status() {
+  const r = S.review[current()], done = Object.values(S.review).filter(x => x.s === "ok").length;
+  $("pos").textContent = `Photo ${S.i + 1} of ${S.items.length}`;
+  $("state").textContent = r ? (r.s === "ok" ? "✓ reviewed" : "skipped") : "not reviewed yet";
+  $("total").textContent = `${done} reviewed`; $("save").disabled = !done;
+  $("del").disabled = S.sel < 0; $("undo").disabled = !S.undo.length; $("prev").disabled = !S.i; $("draw").classList.toggle("on", S.draw);
+  [...$("classes").children].forEach((b, c) => b.classList.toggle("on", c === (S.sel >= 0 ? S.boxes[S.sel][0] : S.cls)));
+}
+function remember() { S.undo.push(JSON.stringify(S.boxes)); if (S.undo.length > 50) S.undo.shift(); }
+function pick(c) { if (S.sel >= 0) { remember(); S.boxes[S.sel][0] = c; } S.cls = c; if (img) { status(); paint(); } }
+function finish(state) {
+  S.review[current()] = state === "ok" ? { s:"ok", t:format(S.boxes) } : { s:"skip" };
+  store();
+  if (S.i + 1 < S.items.length) go(S.i + 1); else { status(); alert("That was the last photo. Press “Save reviewed zip”."); }
+}
+function remove() { if (S.sel < 0) return; remember(); S.boxes.splice(S.sel, 1); S.sel = -1; status(); paint(); }
+function undo() { const u = S.undo.pop(); if (u) { S.boxes = JSON.parse(u); S.sel = -1; status(); paint(); } }
+
+// ---- drawing ----
+const cv = $("c"), g = cv.getContext("2d");
+function refit() { const r = $("stage").getBoundingClientRect(), d = devicePixelRatio; cv.width = r.width * d; cv.height = r.height * d;
+  if (!img) return; fit = Math.min(r.width / img.width, r.height / img.height); if (view.s === 1) { view.x = (r.width - img.width * fit) / 2; view.y = (r.height - img.height * fit) / 2; } paint(); }
+const k = () => fit * view.s, X = v => view.x + v * img.width * k(), Y = v => view.y + v * img.height * k();
+const toImg = (x, y) => [(x - view.x) / img.width / k(), (y - view.y) / img.height / k()];
+function paint() {
+  const d = devicePixelRatio; g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, cv.width, cv.height);
+  g.drawImage(img, view.x, view.y, img.width * k(), img.height * k()); g.font = "13px system-ui"; g.textBaseline = "bottom";
+  S.boxes.forEach((b, i) => { const [c, x1, y1, x2, y2] = b, on = i === S.sel, w = X(x2) - X(x1), h = Y(y2) - Y(y1);
+    if (on) { g.fillStyle = "rgba(255,255,255,.14)"; g.fillRect(X(x1), Y(y1), w, h); }
+    g.strokeStyle = color(c); g.lineWidth = on ? 3.5 : 2; g.strokeRect(X(x1), Y(y1), w, h);
+    const t = S.classes[c], tw = g.measureText(t).width + 8, ty = Math.max(17, Y(y1)); g.fillStyle = color(c); g.fillRect(X(x1), ty - 17, tw, 17); g.fillStyle = "#000"; g.fillText(t, X(x1) + 4, ty - 1);
+    if (on) for (const [hx, hy] of corners(b)) { g.fillStyle = "#fff"; g.fillRect(X(hx) - 5, Y(hy) - 5, 10, 10); } });
+}
+const corners = b => [[b[1], b[2]], [b[3], b[2]], [b[1], b[4]], [b[3], b[4]]];
+function zoom(f, cx, cy) { const r = $("stage").getBoundingClientRect(); cx ??= r.width / 2; cy ??= r.height / 2; const s = clamp(view.s * f, 1, 12), q = s / view.s;
+  view.x = cx - (cx - view.x) * q; view.y = cy - (cy - view.y) * q; view.s = s; if (s === 1) refit(); else paint(); }
+
+// ---- pointer: drag corner = resize, drag selected = move, tap = select, drag elsewhere = new box; two fingers or right button = pan/zoom ----
+const touches = new Map(); let act = null;
+const at = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+cv.oncontextmenu = e => e.preventDefault();
+cv.onpointerdown = e => {
+  if (!img) return; cv.setPointerCapture(e.pointerId); const p = at(e); touches.set(e.pointerId, p);
+  if (touches.size === 2) { cancel(); act = { t:"pinch" }; return; }
+  if (e.button === 2 || e.button === 1) { act = { t:"pan", p }; return; }
+  const [x, y] = toImg(...p), reach = e.pointerType === "touch" ? 24 : 12;
+  if (S.sel >= 0 && !S.draw) { const b = S.boxes[S.sel], c = corners(b).findIndex(([hx, hy]) => Math.hypot(X(hx) - p[0], Y(hy) - p[1]) < reach);
+    if (c >= 0) { act = { t:"size", c, before:JSON.stringify(S.boxes) }; return; }
+    if (x > b[1] && x < b[3] && y > b[2] && y < b[4]) { act = { t:"move", x, y, o:[...b], p, before:JSON.stringify(S.boxes) }; return; } }
+  act = { t:"new", x, y, p };
+};
+cv.onpointermove = e => {
+  if (!touches.has(e.pointerId) || !act) return; const p = at(e), old = touches.get(e.pointerId);
+  if (act.t === "pinch") { if (touches.size < 2) return; const other = [...touches].find(([i]) => i !== e.pointerId)[1], d0 = Math.hypot(old[0] - other[0], old[1] - other[1]), d1 = Math.hypot(p[0] - other[0], p[1] - other[1]);
+    view.x += (p[0] - old[0]) / 2; view.y += (p[1] - old[1]) / 2; touches.set(e.pointerId, p); if (d0 > 10) zoom(d1 / d0, (p[0] + other[0]) / 2, (p[1] + other[1]) / 2); return; }
+  touches.set(e.pointerId, p); let [x, y] = toImg(...p); const b = S.boxes[S.sel];
+  if (act.t === "pan") { view.x += p[0] - old[0]; view.y += p[1] - old[1]; }
+  else if (act.t === "size") { x = clamp(x); y = clamp(y); b[act.c % 2 ? 3 : 1] = x; b[act.c < 2 ? 2 : 4] = y; act.changed = true; }
+  else if (act.t === "move") { const o = act.o, dx = clamp(x - act.x, -o[1], 1 - o[3]), dy = clamp(y - act.y, -o[2], 1 - o[4]); b.splice(1, 4, o[1] + dx, o[2] + dy, o[3] + dx, o[4] + dy); act.changed = Math.hypot(p[0] - act.p[0], p[1] - act.p[1]) > 4; }
+  else if (act.t === "new") { if (Math.hypot(p[0] - act.p[0], p[1] - act.p[1]) > 6) act.end = [clamp(x), clamp(y)]; }
+  paint(); if (act.end) { g.strokeStyle = "#fff"; g.lineWidth = 2; g.setLineDash([6, 4]); g.strokeRect(X(act.x), Y(act.y), X(act.end[0]) - X(act.x), Y(act.end[1]) - Y(act.y)); g.setLineDash([]); }
+};
+function cancel() { if (act && act.before) S.boxes = JSON.parse(act.before); act = null; }
+cv.onpointercancel = e => { touches.delete(e.pointerId); cancel(); paint(); };
+cv.onpointerup = e => {
+  touches.delete(e.pointerId); const a = act; if (!a) return; if (a.t === "pinch") { if (!touches.size) act = null; return; } act = null;
+  if ((a.t === "size" || a.t === "move") && a.changed) { S.undo.push(a.before); const b = S.boxes[S.sel];
+    b.splice(1, 4, Math.min(b[1], b[3]), Math.min(b[2], b[4]), Math.max(b[1], b[3]), Math.max(b[2], b[4]));
+    if ((b[3] - b[1]) * img.width < 3 || (b[4] - b[2]) * img.height < 3) S.boxes = JSON.parse(S.undo.pop()); }
+  else if (a.t === "new" && a.end) { const x0 = clamp(a.x), y0 = clamp(a.y), [x1, y1] = a.end;
+    if (Math.abs(x1 - x0) * img.width >= 4 && Math.abs(y1 - y0) * img.height >= 4) { remember(); S.boxes.push([S.cls, Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)]); S.sel = S.boxes.length - 1; S.draw = false; } }
+  else if (a.t === "new" || a.t === "move") { const [x, y] = toImg(...at(e));       // a tap: smallest box here; tapping again cycles outwards
+    const hit = S.boxes.map((b, i) => [i, (b[3] - b[1]) * (b[4] - b[2])]).filter(([i]) => { const b = S.boxes[i]; return x > b[1] && x < b[3] && y > b[2] && y < b[4]; }).sort((p, q) => p[1] - q[1]).map(h => h[0]);
+    S.sel = hit.length ? hit[(hit.indexOf(S.sel) + 1) % hit.length] : -1; if (S.sel >= 0) S.cls = S.boxes[S.sel][0]; }
+  status(); paint();
+};
+cv.onwheel = e => { e.preventDefault(); if (img) zoom(e.deltaY < 0 ? 1.2 : 1 / 1.2, ...at(e)); };
+
+$("prev").onclick = () => go(S.i - 1); $("skip").onclick = () => finish("skip"); $("ok").onclick = () => finish("ok");
+$("draw").onclick = () => { S.draw = !S.draw; S.sel = -1; status(); paint(); }; $("del").onclick = remove; $("undo").onclick = undo;
+$("zin").onclick = () => zoom(1.5); $("zout").onclick = () => zoom(1 / 1.5);
+$("todo").onclick = () => { const n = S.items.length; for (let d = 1; d <= n; d++) if (!S.review[id(S.items[(S.i + d) % n])]) return go((S.i + d) % n); alert("Every photo has been reviewed."); };
+$("save").onclick = () => {
+  const files = [["classes.txt", S.classes.join("\n") + "\n"], ...Object.entries(S.review).filter(([, r]) => r.s === "ok").map(([n, r]) => [`labels/${n}.txt`, r.t])];
+  const a = document.createElement("a"); a.href = URL.createObjectURL(writeZip(files)); a.download = S.zipName.replace("to-review", "reviewed").replace(/( ?\(\d+\))?\.zip$/, ".zip"); if (a.download === S.zipName) a.download = "reviewed-" + a.download; a.click();
+};
+addEventListener("keydown", e => {
+  if ($("main").hidden || e.ctrlKey && e.key !== "z") return;
+  if (e.ctrlKey) undo(); else if (e.key === "Enter") { e.preventDefault(); finish("ok"); } else if (e.key === "Delete" || e.key === "Backspace") remove();
+  else if (e.key === "ArrowLeft") go(S.i - 1); else if (e.key === "ArrowRight") go(S.i + 1); else if (e.key === "Escape") { S.sel = -1; S.draw = false; status(); paint(); }
+  else if (/^[1-9]$/.test(e.key) && +e.key <= S.classes.length) pick(+e.key - 1);
+});
+new ResizeObserver(refit).observe($("stage"));
+</script>
+</body>
+</html>
