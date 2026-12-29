@@ -193,7 +193,7 @@ def detector(work, model):
         model = str(trained[-1]) if trained else None
     if not model:
         objects = pipeline.read_objects()
-        return [n for n, _, _ in objects], pipeline.Labeller(objects), 0.4, "the labelling AI (no trained model yet)"
+        return [n for n, _, _ in objects], pipeline.Labeller(objects, work=work), 0.4, "the labelling AI (no trained model yet)"
     from ultralytics import YOLO
     yolo = YOLO(model)
 

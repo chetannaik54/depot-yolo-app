@@ -15,6 +15,7 @@ import os
 import random
 import re
 import shutil
+import subprocess
 import sys
 import time
 import zipfile
@@ -32,6 +33,30 @@ IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"} | IPHONE
 VIDEOS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm", ".3gp"}
 MAX_SIDE = 1920
 ASSETS = "https://github.com/ultralytics/assets/releases/download/v8.4.0"
+
+
+def fetch(name, work=None):
+    """Gets a ready-made model into the current folder. Survives bad connections: retries, and resumes where it stopped."""
+    if Path(name).exists():
+        return name
+    if work and (Path(work) / name).exists():              # downloaded by hand
+        shutil.move(Path(work) / name, name)
+        return name
+    print(f"Downloading {name} (once)", flush=True)
+    part = Path(name + ".part")
+    for attempt in range(8):
+        if attempt:
+            print(f"  connection lost, trying again ({attempt} of 7)", flush=True)
+            time.sleep(min(2 ** attempt, 20))
+        if subprocess.run(["curl", "-fL", "--progress-bar", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "30",
+                           "-C", "-", "-o", str(part), f"{ASSETS}/{name}"]).returncode == 0:
+            part.rename(name)
+            return name
+    raise SystemExit(f"""
+STOP: {name} could not be downloaded. Run the same command again to continue where it stopped.
+If it keeps failing, this network may block it. Try another one, such as a phone hotspot, or download it in your browser:
+  {ASSETS}/{name}
+and put the file in {work or Path.cwd()}, then run the same command again.""")
 
 
 def read_objects(path=HERE / "objects.txt"):
@@ -111,7 +136,7 @@ def frames(raw, done, every_s, min_change):
     """Yields (source, name, scene, image) for new material, skipping frames that barely differ."""
     everything = [p for p in raw.rglob("*") if p.is_file() and not p.name.startswith(".") and "__MACOSX" not in p.parts]
     files = sorted(p for p in everything if p.suffix.lower() in IMAGES | VIDEOS)
-    other = sorted({p.suffix.lower() or "no extension" for p in everything} - IMAGES - VIDEOS - {".zip"})
+    other = sorted({p.suffix.lower() or "no extension" for p in everything} - IMAGES - VIDEOS - {".zip", ".aae", ".identifier"})      # notes added by iPhones and Windows
     if other:
         print(f"  ! ignored, not photos or videos: {', '.join(other)}")
     last = {}
@@ -175,19 +200,17 @@ def merge(special, common, vehicles):
 
 
 class Labeller:
-    def __init__(self, objects, word_model="yoloe-26l-seg.pt", coco_model="yolo26x.pt", imgsz=1280):
+    def __init__(self, objects, word_model="yoloe-26l-seg.pt", coco_model="yolo26x.pt", imgsz=1280, work=None):
         from ultralytics import YOLO, YOLOE
         self.imgsz = imgsz
         self.phrase_class = [i for i, (_, ph, _) in enumerate(objects) for _ in ph]
         phrases = [p for _, ph, _ in objects for p in ph]
         self.words = None
         if phrases:
-            if not Path("mobileclip2_b.ts").exists():       # Ultralytics 8.4.0 does not fetch it by itself
-                import urllib.request
-                urllib.request.urlretrieve(f"{ASSETS}/mobileclip2_b.ts", "mobileclip2_b.ts")
-            self.words = YOLOE(word_model)
+            fetch("mobileclip2_b.ts", work)                 # Ultralytics 8.4.0 does not fetch it by itself
+            self.words = YOLOE(fetch(word_model, work))
             self.words.set_classes(phrases, self.words.get_text_pe(phrases))
-        self.coco = YOLO(coco_model)
+        self.coco = YOLO(fetch(coco_model, work))
         by_name = {n: i for i, n in self.coco.names.items()}
         self.coco_class = {by_name[w]: i for i, (_, _, ws) in enumerate(objects) for w in ws}
         self.vehicles = {i for c, i in self.coco_class.items() if self.coco.names[c] != "person"}
@@ -245,7 +268,7 @@ def prelabel(work, every_s=2.0, min_change=4.0, limit=1000, labeller=None):
     if first is None:
         print(f"Nothing new in {raw}. Add photos or videos there first." if not known else "Nothing new: everything in raw/ has been labelled already.")
         return None
-    labeller = labeller or Labeller(objects)
+    labeller = labeller or Labeller(objects, work=work)
     batch = time.strftime("%Y%m%d-%H%M%S")
     stamp, n = batch, 1
     while (work / "batches" / batch).exists():
@@ -419,7 +442,8 @@ def train(work, epochs=100, imgsz=640, base="yolo26n.pt", batch=16, scratch=None
     if not torch.cuda.is_available():
         print("! No GPU found: this will be very slow. In Colab choose Runtime > Change runtime type > T4 GPU.")
     memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9
-    model = YOLO(base)
+    fetch("yolo26n.pt", work)                              # Ultralytics tests the GPU with it
+    model = YOLO(fetch(base, work) if re.fullmatch(r"yolo26[nsmlx]\.pt", base) else base)
     model.train(workers=loaders(memory, os.cpu_count()), data=str(scratch / "data/data.yaml"), epochs=epochs, imgsz=imgsz, batch=batch, patience=30,
                 project=str(scratch), name="train", exist_ok=True, plots=True, seed=0)
     weights = scratch / "train/weights/best.pt"

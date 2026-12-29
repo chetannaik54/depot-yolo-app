@@ -76,6 +76,16 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(next(self.work.glob("batches/2*/samples.jpg")).stat().st_size > 1000)
         self.assertIsNone(p.prelabel(self.work, labeller=lambda img: []))
 
+    def test_a_model_downloaded_by_hand_is_used(self):
+        import os
+        (self.work / "yolo26x.pt").write_text("model")
+        here = os.getcwd()
+        (self.work / "run").mkdir()
+        os.chdir(self.work / "run")
+        self.addCleanup(os.chdir, here)
+        self.assertEqual(p.fetch("yolo26x.pt", self.work), "yolo26x.pt")
+        self.assertEqual(Path("yolo26x.pt").read_text(), "model")
+
     def test_scenes_never_cross_the_split(self):
         scenes = {f"s{s}_{i}": f"s{s}" for s in range(20) for i in range(5)}
         cls = {n: {0, 1} if int(n[1:].split("_")[0]) % 4 == 0 else {0} for n in scenes}
