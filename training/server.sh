@@ -282,10 +282,13 @@ live() {
 }
 
 OLLAMA="$SYS/ollama"; MIND="${DEPOT_MIND:-qwen3-vl:4b-instruct}"
+second_stop() { [ ! -f "$SYS/ollama.pid" ] || { kill "$(cat "$SYS/ollama.pid")" 2>/dev/null || true; rm -f "$SYS/ollama.pid"; }; }   # frees the graphics memory
 second_start() {   # only reachable from this computer
+  trap second_stop EXIT
   curl -s -m 3 http://127.0.0.1:11434/api/version >/dev/null && return
   [ -x "$OLLAMA/bin/ollama" ] || die "second_look is on, but not installed. Run: bash server.sh second-look"
   OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS="$OLLAMA/models" OLLAMA_NUM_PARALLEL=1 OLLAMA_NO_CLOUD=1 nohup setsid "$OLLAMA/bin/ollama" serve >"$SYS/ollama.log" 2>&1 </dev/null 8>&- &
+  echo $! >"$SYS/ollama.pid"
   local i; for i in $(seq 1 30); do curl -s -m 2 http://127.0.0.1:11434/api/version >/dev/null && return; sleep 1; done
   tail -5 "$SYS/ollama.log"; die "the second AI did not start, see above."
 }
@@ -320,4 +323,4 @@ status() {
 stop() { training || { say "No training is running."; return; }; ask "Stop the training? Its progress will be lost."; kill -- "-$(cat "$PID")"; say "Stopped."; }
 
 [ "${1:-}" != second-look ] || set -- second_look
-case "${1:-}" in check|setup|label|train|next|auto|shortcut|connect|send|review|video|tags|stock|live|second_look|status|stop) "$@" ;; *) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
+case "${1:-}" in check|setup|label|train|next|auto|shortcut|connect|send|review|video|tags|stock|live|second_look|status|stop) "$@" ;; *) sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
