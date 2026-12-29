@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Teach the detector new objects on your own Linux server. Footage never leaves it.
+# Teach the detector new objects on your own Linux server, or a Windows PC with Ubuntu (WSL). Footage never leaves it.
 #
 #   bash server.sh check     is this server suitable? (changes nothing)
 #   bash server.sh setup     install everything into ~/depot-training (once, no administrator rights)
@@ -15,6 +15,7 @@ WORK="${DEPOT_WORK:-$HOME/depot-training}"
 SYS="$WORK/.system"; PY="$SYS/env/bin/python"; RUN="$SYS/run"; LOG="$WORK/training.log"; PID="$SYS/train.pid"
 export YOLO_CONFIG_DIR="$SYS/config" UV_PYTHON_INSTALL_DIR="$SYS/python"
 
+WSL=""; grep -qi microsoft /proc/version 2>/dev/null && WSL=1
 say() { printf '%s\n' "$*"; }
 die() { say "STOP: $*" >&2; exit 1; }
 ask() { [ "${YES:-}" = 1 ] && return; read -r -p "$1 [y/N] " a </dev/tty || a=n; [[ "$a" == [yY]* ]] || die "nothing was started."; }
@@ -44,6 +45,9 @@ check() {
   say "Processor: $(nproc) threads, $(awk '/MemTotal/{printf "%.0f GB", $2/1048576}' /proc/meminfo) memory"
   local place="$WORK"; while [ ! -e "$place" ]; do place="$(dirname "$place")"; done
   local free; free="$(df -Pk "$place" | awk 'NR==2{print int($4/1048576)}')"
+  if [ -n "$WSL" ] && [ -d /mnt/c ]; then           # Ubuntu reports its own virtual size; drive C: is the real limit
+    local c; c="$(df -Pk /mnt/c | awk 'NR==2{print int($4/1048576)}')"; [ "$c" -ge "$free" ] || free="$c"
+  fi
   say "Free disk: $free GB"
   if command -v nvidia-smi >/dev/null && nvidia-smi >/dev/null 2>&1; then
     nvidia-smi --query-gpu=index,name,memory.free,memory.total,utilization.gpu,driver_version --format=csv,noheader | sed 's/^/GPU (number, name, free, total, busy, driver): /'
@@ -86,6 +90,7 @@ else:
 P
   touch "$SYS/ready"
   cp "$HERE/review.html" "$WORK/"
+  [ -z "$WSL" ] || say "To open that folder in Windows: cd $WORK && explorer.exe ."
   say "Ready. Put photos and videos in $WORK/raw, one sub-folder per camera, then run: bash server.sh label"
 }
 
@@ -107,7 +112,9 @@ train() {
   nohup setsid nice -n 10 "$PY" "$HERE/pipeline.py" train "$WORK" --base "${MODEL:-yolo26s.pt}" --imgsz "${SIZE:-640}" --epochs "${EPOCHS:-100}" --batch "$batch" >"$LOG" 2>&1 </dev/null &
   echo $! >"$PID"; sleep 5
   training || { tail -5 "$LOG"; die "training did not start, see above."; }
-  say "Training has started. You can close this window. To see how far it is: bash server.sh status"
+  if [ -n "$WSL" ]; then say "Training has started. Keep this window open and the laptop plugged in and awake: closing it stops the training."
+  else say "Training has started. You can close this window."; fi
+  say "To see how far it is: bash server.sh status"
 }
 
 status() {

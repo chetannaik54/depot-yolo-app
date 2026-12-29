@@ -7,7 +7,7 @@
 | `objects.txt` | Objects of the model and the words the labelling AI looks for |
 | `teach_model.ipynb` | Runs everything on a free online GPU, with your data in your own Google Drive |
 | `review.html` | Correct the AI's boxes. Works offline; sends nothing anywhere |
-| `server.sh` | The same steps on your own Linux server with an NVIDIA GPU, without Colab. Start with `bash training/server.sh check` |
+| `server.sh` | The same steps on your own Linux server, or a Windows PC with Ubuntu (WSL), with an NVIDIA GPU, without Colab. Start with `bash training/server.sh check` |
 | `speed_test.py` | Run on the server: which model and image size keeps up with your number of cameras |
 | `pipeline.py` | The steps themselves: `prelabel` and `train` |
 
