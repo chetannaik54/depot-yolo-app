@@ -404,6 +404,11 @@ def export(weights, imgsz, out):
     shutil.copy(next(folder.glob("*.onnx")), out / "model.onnx")
 
 
+def loaders(memory_gb, cpus):
+    """How many helper processes load photos during training: each takes memory, and a laptop may have only 8 GB."""
+    return max(1, min(8, cpus or 1, int(memory_gb // 3)))
+
+
 def train(work, epochs=100, imgsz=640, base="yolo26n.pt", batch=16, scratch=None):
     import torch
     from ultralytics import YOLO
@@ -413,8 +418,9 @@ def train(work, epochs=100, imgsz=640, base="yolo26n.pt", batch=16, scratch=None
     print({p: len(n) for p, n in parts.items()}, "images; objects in training:", dict(counts["train"]), flush=True)
     if not torch.cuda.is_available():
         print("! No GPU found: this will be very slow. In Colab choose Runtime > Change runtime type > T4 GPU.")
+    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9
     model = YOLO(base)
-    model.train(data=str(scratch / "data/data.yaml"), epochs=epochs, imgsz=imgsz, batch=batch, patience=30,
+    model.train(workers=loaders(memory, os.cpu_count()), data=str(scratch / "data/data.yaml"), epochs=epochs, imgsz=imgsz, batch=batch, patience=30,
                 project=str(scratch), name="train", exist_ok=True, plots=True, seed=0)
     weights = scratch / "train/weights/best.pt"
     metrics = YOLO(weights).val(data=str(scratch / "data/data.yaml"), split="test", imgsz=imgsz, project=str(scratch), name="test", exist_ok=True)

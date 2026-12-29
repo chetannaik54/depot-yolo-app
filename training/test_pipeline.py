@@ -91,6 +91,9 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(a, b)
         self.assertNotEqual(a, c)
 
+    def test_small_memory_uses_few_loaders(self):
+        self.assertEqual([p.loaders(8.2, 20), p.loaders(64, 20), p.loaders(2, 4), p.loaders(64, 2)], [2, 8, 1, 2])
+
     def test_reviews_are_checked(self):
         import os
         self.review("reviewed-1.zip", {"a": "0 0.5 0.5 0.1 0.1\n", "b": ""})
