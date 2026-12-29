@@ -397,6 +397,18 @@ class StockCheck(unittest.TestCase):
         self.assertEqual(self.status([self.reel("A1001", kgs=700.0)], [self.tag("A1001", weight_ok=False)])["A1001"][0], "CHECK TAG")
         self.assertIn("2 times", self.status([self.reel("A1001")] * 2, [self.tag("A1001")])["A1001"][1])
 
+    def test_measured_part_used_reels(self):
+        with tempfile.TemporaryDirectory() as d:
+            for t, text in ((1, '"A1001","500"\n'), (2, '"A1001","310"\n"A1002","420"\n"A1003","200"\n')):
+                (Path(d) / f"part-used-{t}.csv").write_text("Reel No,Measured kg\n" + text)
+                os.utime(Path(d) / f"part-used-{t}.csv", (t, t))
+            self.assertIsNone(sc.newest_list(Path(d)))
+            m = sc.read_measured(Path(d))
+        got = {r["reel_no"]: (r["status"], r["why"]) for r in sc.check([self.reel("A1001", balance=300.0), self.reel("A1002", balance=600.0), self.reel("A1003", balance=0.0)], [self.tag("A1001"), self.tag("A1002")], self.TODAY, m)}
+        self.assertEqual(got["A1001"][0], "OK")
+        self.assertEqual([got[n][0] for n in ("A1002", "A1003")], ["DIFFERENT", "DIFFERENT"])
+        self.assertIn("measured about 420 kg left, the list says 600", got["A1002"][1])
+
     def test_dates_and_numbers_as_written(self):
         for t in ("03-12-2026", "3/12/26", "03.12.2026", "2026-12-03", "3 Dec 2026", "03-Dec-26", "2026-12-03 10:15:00"):
             self.assertEqual(sc.day(t), dt.date(2026, 12, 3), t)
@@ -645,6 +657,48 @@ class LiveProgram(unittest.TestCase):
         self.assertEqual((list((self.w / "cameras/pictures").iterdir()), len(p.store.rows("SELECT 1 FROM events")) > 0), ([], True))
         p.store.tidy(0, 1, time.time() * 1000 + 1000)
         self.assertEqual(p.store.rows("SELECT 1 FROM events"), [])
+
+    def test_second_look_only_adds_a_remark(self):
+        import http.server
+        import threading
+        import second_look
+        asked, answers = [], [{"answer": "no", "reason": "It is a coat on a hook."}, {"answer": "yes", "reason": "ok"}, {"answer": "perhaps", "reason": ""}, None]
+        class Ollama(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+            def do_POST(self):
+                asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                body = json.dumps({"message": {"content": json.dumps(answers[len(asked) - 1]) if answers[len(asked) - 1] else "not json"}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ollama)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        old, second_look.ask.__defaults__ = second_look.ask.__defaults__, (f"http://127.0.0.1:{server.server_address[1]}", 5)
+        p = self.program(second_look="m")
+        cam = p.cams["Dock 1"]
+        self.now = [(1, "person", (0.2, 0.1, 0.4, 0.9))]
+        p.process(cam, np.full((90, 160, 3), 90, np.uint8), time.time())
+        try:
+            t = threading.Thread(target=p.ask_second, daemon=True)
+            t.start()
+            for _ in range(4):
+                p.event(cam, time.time() * 1000, "RESTRICTED_ALERT", 1, "person", "Tank", "person entered")
+            p.event(cam, time.time() * 1000, "CAMERA_DARK")
+            for _ in range(100):
+                got = [r["second"] for r in p.store.rows("SELECT second FROM events ORDER BY id")]
+                if sum(g is not None for g in got) == 4:
+                    break
+                time.sleep(0.05)
+        finally:
+            p.close()
+            t.join(5)
+            server.shutdown()
+            second_look.ask.__defaults__ = old
+        self.assertEqual(got[:3] + got[4:], ["doubts: It is a coat on a hook.", "agrees: ok", "unsure: ", None])
+        self.assertTrue(got[3].startswith("not available"), got[3])
+        self.assertEqual((asked[0]["model"], len(asked[0]["messages"][0]["images"])), ("m", 1))
 
     def test_faces_are_blurred_and_nothing_else(self):
         f = np.random.default_rng(0).integers(0, 255, (200, 300, 3), np.uint8)

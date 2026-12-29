@@ -146,7 +146,7 @@ windows_folder() {   # Desktop or Downloads, wherever Windows keeps it, as a Lin
 auto() {
   ready
   exec 9>"$SYS/auto.lock"; flock -n 9 || die "it is already running in another window."
-  mkdir -p "$WORK/reviewed" "$WORK/tags" "$WORK/stock" "$WORK/orders" "$WORK/videos"; cp "$HERE/review.html" "$HERE/lines.html" "$WORK/"
+  mkdir -p "$WORK/reviewed" "$WORK/tags" "$WORK/stock" "$WORK/orders" "$WORK/videos"; cp "$HERE/part_used.html" "$HERE/review.html" "$HERE/lines.html" "$WORK/"
   training || use_gpu 5000                      # asks its questions now, not in the middle of the night
   unset CUDA_VISIBLE_DEVICES CUDA_DEVICE_ORDER
   export YES=1
@@ -258,7 +258,7 @@ tags() {
 excel_reader() { "$PY" -c "import openpyxl" 2>/dev/null || "$SYS/uv" pip install -q --python "$PY" openpyxl==3.1.5; }
 
 stock() {
-  ready; mkdir -p "$WORK/stock"; excel_reader
+  ready; mkdir -p "$WORK/stock"; cp "$HERE/part_used.html" "$WORK/"; excel_reader
   "$PY" "$HERE/stock_check.py" "$WORK"
 }
 

@@ -2,6 +2,8 @@
 
   python stock_check.py WORK      newest .xlsx or .csv in WORK/stock  against  WORK/tags/results/tags.csv
 
+part-used*.csv files in WORK/stock, made with part_used.html, are compared with the balance in the list.
+
 Writes WORK/stock/results/stock_check.xlsx: a summary, every reel with its status, and the oldest reels first.
 "Not seen" only means that no readable tag was photographed; it is not proof that a reel is missing.
 """
@@ -182,7 +184,16 @@ def used_up(reel):
     return reel["balance"] is not None and reel["balance"] <= 0
 
 
-def check(reels, tags, today):
+def read_measured(folder):
+    """{reel: kg} from the part-used lists; the newest measurement of a reel counts."""
+    out = {}
+    for p in sorted(folder.glob("[Pp]art-used*.csv"), key=lambda p: p.stat().st_mtime):
+        for _, rows in read_tables(p):
+            out.update({plain(r[0]): kg for r in rows if len(r) > 1 and plain(r[0]) and (kg := number(r[1]))})
+    return out
+
+
+def check(reels, tags, today, measured={}):
     """One row per reel: status, what is known, and what to do."""
     listed = defaultdict(list)
     for r in reels:
@@ -210,7 +221,7 @@ def check(reels, tags, today):
         t, doubt = match.get(n, (None, ""))
         why, status = [], "OK"
         if t is None:
-            if used_up(r):
+            if used_up(r) and n not in measured:
                 continue
             status = "NOT SEEN"
         else:
@@ -230,6 +241,14 @@ def check(reels, tags, today):
             if doubt:
                 status = "CHECK TAG" if status == "OK" else status
                 why.append(doubt)
+        kg, now = measured.get(n), r["balance"] if r["balance"] is not None else r["kgs"]
+        if kg and now is not None:
+            now = now * 1000 if 0 < now < 20 else now      # a list in tonnes
+            if abs(kg - now) > max(20, 0.15 * max(kg, now)):
+                status = "DIFFERENT"
+                why.insert(0, f"measured about {kg:g} kg left, the list says {now:g}")
+            else:
+                why.append(f"measured about {kg:g} kg left, which fits")
         if len(listed[n]) > 1:
             status = "DIFFERENT" if status == "OK" else status
             why.append(f"{len(listed[n])} times in the list")
@@ -301,7 +320,7 @@ def write(rows, reels, path, source, today):
 
 
 def newest_list(folder):
-    files = [p for p in folder.glob("*") if p.suffix.lower() in (".xlsx", ".xlsm", ".csv") and not p.name.startswith(("~$", "."))] if folder.exists() else []
+    files = [p for p in folder.glob("*") if p.suffix.lower() in (".xlsx", ".xlsm", ".csv") and not p.name.lower().startswith(("~$", ".", "part-used"))] if folder.exists() else []
     return max(files, key=lambda p: p.stat().st_mtime, default=None)
 
 
@@ -316,7 +335,7 @@ def main():
     reels, used = read_stock(source)
     print(f"List: {source.name}, {len(reels)} reels. Columns used: " + ", ".join(f"{h} = {f.replace('kgs', 'weight').replace('reel_no', 'reel number')}" for f, h in used.items()))
     today = dt.date.today()
-    rows, out = check(reels, read_tags(tags), today), work / "stock/results/stock_check.xlsx"
+    rows, out = check(reels, read_tags(tags), today, read_measured(work / "stock")), work / "stock/results/stock_check.xlsx"
     write(rows, reels, out, source.name, today)
     totals = summary(rows, reels)
     (out.parent / "summary.txt").write_text("\n".join(f"  {name}: {n}" for name, n in totals) + "\n", encoding="utf-8")       # numbers only, for the report
