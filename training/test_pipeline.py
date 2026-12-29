@@ -10,6 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 import pipeline as p
+import speed_test
 
 BOX = (10, 10, 110, 110)
 
@@ -89,6 +90,19 @@ class Pipeline(unittest.TestCase):
         self.review("reviewed-3.zip", {}, classes=["person", "forklift"])
         with self.assertRaises(AssertionError):
             p.read_reviews(self.work, 13)
+
+
+
+class SpeedTest(unittest.TestCase):
+    def test_camera_count_keeps_a_margin(self):
+        self.assertEqual(speed_test.cameras_for(300, 5), 42)
+        self.assertEqual(speed_test.cameras_for(257, 5), 35)
+        self.assertEqual(speed_test.cameras_for(0.5, 5), 0)
+
+    def test_picks_the_heaviest_model_that_keeps_up(self):
+        rows = [("n", 640, 16, 900, 126), ("s", 960, 16, 300, 42), ("m", 1280, 8, 90, 12)]
+        self.assertEqual(speed_test.recommend(rows, 36)[0], "s")
+        self.assertIsNone(speed_test.recommend(rows, 500))
 
 
 if __name__ == "__main__":
