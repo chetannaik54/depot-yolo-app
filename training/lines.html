@@ -13,7 +13,7 @@
   button, .btn { font:inherit; color:var(--text); background:#243252; border:1px solid var(--line); border-radius:8px; padding:9px 13px; cursor:pointer; }
   .go { background:var(--go); color:#05251c; border-color:var(--go); font-weight:600; } button.on { outline:2px solid #fff; } button:disabled { opacity:.4; }
   .item { border:1px solid var(--line); border-radius:8px; padding:9px; margin-bottom:10px; } .item label { display:block; margin-top:7px; color:var(--dim); font-size:13px; }
-  .item input { width:100%; font:inherit; color:var(--text); background:#0f1626; border:1px solid var(--line); border-radius:6px; padding:6px; } .two { display:flex; gap:8px; } .item button { margin-top:9px; padding:6px 10px; }
+  .item input, .item select { width:100%; font:inherit; color:var(--text); background:#0f1626; border:1px solid var(--line); border-radius:6px; padding:6px; } .two { display:flex; gap:8px; } .item button { margin-top:9px; padding:6px 10px; }
   #start { margin:auto; max-width:600px; padding:24px; line-height:1.55; } #start input { display:none; } #start .btn { display:inline-block; margin:8px 8px 8px 0; } #err { color:#ff9d9d; }
 </style>
 </head>
@@ -47,6 +47,7 @@ function start(m) { mode = m; pts = []; $("line").classList.toggle("on", m === "
   $("hint").textContent = m === "line" ? "Drag across the path" : m === "zone" ? "Tap the corners one by one, then Finish zone" : "Drag a white dot to adjust"; paint(); }
 $("line").onclick = () => start(mode === "line" ? "" : "line"); $("zone").onclick = () => start(mode === "zone" ? "" : "zone");
 $("done").onclick = () => { S.zones.push({ name:free("Zone", S.zones), points:pts }); start(""); list(); };
+const KINDS = { "":"Only note who enters and leaves", restricted:"Restricted: alert when a person enters", clear:"Keep clear: alert when something is left standing", bay:"Loading bay: where trucks stand" };
 const free = (n, l) => { let i = 1; while (l.some(x => x.name === `${n} ${i}`)) i++; return `${n} ${i}`; };
 const dots = () => [...S.lines.flatMap(l => [[l, "a"], [l, "b"]]), ...S.zones.flatMap(z => z.points.map((_, i) => [z.points, i]))];
 cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); const p = at(e);
@@ -65,12 +66,21 @@ function paint() { if (!img) return; const d = devicePixelRatio; g.setTransform(
 function list() { const s = $("side"); s.innerHTML = ""; const add = (h, title, val, set, type = "text") => { const l = document.createElement("label"), i = document.createElement("input"); l.textContent = title; i.type = type; if (type === "number") i.min = 0; i.value = val ?? ""; i.oninput = () => { set(i.value); paint(); }; l.append(i); h.append(l); return l; };
   const btn = (h, t, f) => { const b = document.createElement("button"); b.textContent = t; b.onclick = f; h.append(b, " "); };
   const num = v => v === "" ? null : Math.max(0, Math.round(+v));
-  S.lines.forEach((l, i) => { const h = document.createElement("div"); h.className = "item"; add(h, "Line name", l.name, v => l.name = v); add(h, "Count only this object (empty = all)", l.object, v => l.object = v.trim().toLowerCase());
-    const t = document.createElement("div"); t.className = "two"; h.append(t); add(t, "Your count IN", l.expect_in, v => l.expect_in = num(v), "number"); add(t, "Your count OUT", l.expect_out, v => l.expect_out = num(v), "number");
+  S.lines.forEach((l, i) => { const h = document.createElement("div"); h.className = "item"; add(h, "Line name", l.name, v => l.name = v); add(h, "Count only this object (empty = all)", l.object, v => l.object = v.trim().toLowerCase()).lastChild.setAttribute("list", "objects");
+    const t = document.createElement("div"); t.className = "two"; h.append(t); if (!CAM) add(t, "Your count IN", l.expect_in, v => l.expect_in = num(v), "number"); if (!CAM) add(t, "Your count OUT", l.expect_out, v => l.expect_out = num(v), "number");
     btn(h, "Swap IN/OUT", () => { [l.a, l.b] = [l.b, l.a]; paint(); }); btn(h, "Delete", () => { S.lines.splice(i, 1); list(); paint(); }); s.append(h); });
-  S.zones.forEach((z, i) => { const h = document.createElement("div"); h.className = "item"; add(h, "Zone name", z.name, v => z.name = v); btn(h, "Delete", () => { S.zones.splice(i, 1); list(); paint(); }); s.append(h); });
-  const p = document.createElement("p"); p.className = "dim"; p.textContent = "Watch the clip and count by eye first. Enter your numbers, and the test tells you whether the AI agrees."; s.append(p); }
-$("save").onclick = () => { const n = $("name").value.trim().replace(/\.(mp4|mov|avi|mkv|m4v|webm|3gp)$/i, ""); if (!n) { alert("Enter the name of the video first, for example IMG_1234."); $("name").focus(); return; }
+  S.zones.forEach((z, i) => { const h = document.createElement("div"); h.className = "item"; add(h, "Zone name", z.name, v => z.name = v);
+    if (CAM) { const l = document.createElement("label"), k = document.createElement("select"); l.textContent = "Kind of zone"; Object.entries(KINDS).forEach(([v, t]) => k.append(new Option(t, v, false, v === (z.type || "")))); k.onchange = () => z.type = k.value; l.append(k); h.append(l); }
+    btn(h, "Delete", () => { S.zones.splice(i, 1); list(); paint(); }); s.append(h); });
+  const p = document.createElement("p"); p.className = "dim"; p.textContent = CAM ? "For a loading bay, draw the line where goods go into the truck, with the IN arrow pointing into it. Press Save when you are done." : "Watch the clip and count by eye first. Enter your numbers, and the test tells you whether the AI agrees."; s.append(p); }
+const CAM = location.protocol.startsWith("http") ? new URLSearchParams(location.search).get("camera") : null;      // opened from the live dashboard
+async function live() { document.title = "Lines and zones of " + CAM; $("name").parentElement.hidden = true; try { const c = encodeURIComponent(CAM), j = await (await fetch("/scene/" + c)).json(); S.lines = j.lines || []; S.zones = j.zones || [];
+    const l = document.createElement("datalist"); l.id = "objects"; (j.objects || []).forEach(o => l.append(new Option(o))); document.body.append(l);
+    const r = await fetch(`/frame/${c}.jpg`); if (!r.ok) throw 0; img = await createImageBitmap(await r.blob()); $("start").hidden = true; $("top").hidden = $("main").hidden = false; list(); start(S.lines.length || S.zones.length ? "" : "line"); size(); }
+  catch { $("err").textContent = `There is no picture of ${CAM} yet. Check the dashboard and try again.`; } }
+if (CAM) live();
+$("save").onclick = async () => {
+  if (CAM) { const r = await fetch("/scene/" + encodeURIComponent(CAM), { method:"POST", body:JSON.stringify({ lines:S.lines, zones:S.zones }) }).catch(() => null); if (r && r.ok) location.href = "/"; else alert("Saving did not work. Is the program still running?"); return; } const n = $("name").value.trim().replace(/\.(mp4|mov|avi|mkv|m4v|webm|3gp)$/i, ""); if (!n) { alert("Enter the name of the video first, for example IMG_1234."); $("name").focus(); return; }
   if (!S.lines.length && !S.zones.length) { alert("Draw a line or a zone first."); return; }
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify({ lines:S.lines, zones:S.zones }, null, 1)], { type:"application/json" })); a.download = n + ".json"; a.click(); };
 </script>

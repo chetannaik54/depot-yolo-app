@@ -12,6 +12,7 @@
 | `auto.py` | Runs the whole process by itself: labels, waits for your review, trains, prepares the next photos, writes a report. `bash server.sh shortcut` puts it on the Windows desktop, `bash server.sh connect NAME/REPO` sends each report (numbers only) to a private repository |
 | `tag_reader.py` | Read the printed tags on paper reels, with a check that weight = GSM x size x length |
 | `stock_check.py` | Compare the tags with a stock list from Excel or an ERP: different, not in list, not seen, oldest first |
+| `live.py`, `live.html` | Live cameras (RTSP): counts, alerts, camera health and truck loading, with a dashboard on the same computer. `live_rules.py` has the rules, `loading.py` the number plates and orders, `second_look.py` the optional second check of alerts |
 | `speed_test.py` | Run on the server: which model and image size keeps up with your number of cameras |
 | `pipeline.py` | The steps themselves: `prelabel` and `train` |
 

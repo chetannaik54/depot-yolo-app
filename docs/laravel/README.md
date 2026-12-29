@@ -51,4 +51,8 @@ Event types: `LINE_CROSS` (detail IN/OUT), `ZONE_ENTER`, `ZONE_EXIT`, `RESTRICTE
 `SESSION_START`, `SESSION_END` (duration + items in/out), `FORKLIFT_IDLE`, `PICKUP`, `DROP`,
 `UNEXPECTED_MOVE`, `UNACCOUNTED`, `PLATE_READ` (detail = plate, e.g. `KA01AB1234`), `MANUAL` (count correction, signed `delta`).
 
+The live camera program on a PC (`training/live.py`) sends the same format, without `MANUAL`, and adds: `FORKLIFT_NEAR`, `BLOCKED_ALERT`,
+`LOADING_MISMATCH` (count differs from the order), `CAMERA_OFFLINE`, `CAMERA_DARK`, `CAMERA_COVERED`, `CAMERA_MOVED`,
+`CAMERA_FROZEN` and `CAMERA_OK`. Its `source` starts with the camera name, e.g. `Gate: Line 1`. Put its address and token in `cameras/settings.txt`.
+
 Snapshots are **not** uploaded yet (only the file name); add a multipart endpoint if you need the images centrally.

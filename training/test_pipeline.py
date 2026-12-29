@@ -1,5 +1,6 @@
 """python -m unittest training/test_pipeline.py   (needs only numpy and opencv)"""
 import datetime as dt
+import json
 import os
 import subprocess
 import sys
@@ -7,6 +8,7 @@ import time
 import tempfile
 import unittest
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 import cv2
@@ -16,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import pipeline as p
 import auto
 import speed_test
+import live_rules as lr
+import loading as ld
 import stock_check as sc
 import tag_reader as tr
 import video_test as v
@@ -435,6 +439,288 @@ class StockCheck(unittest.TestCase):
             sc.write(sc.check(reels, [], self.TODAY), reels, Path(d) / "o.xlsx", "l", self.TODAY)
             s = openpyxl.load_workbook(Path(d) / "o.xlsx")["All reels"]
             self.assertEqual((s["B2"].data_type, s["D2"].data_type), ("s", "s"))
+
+
+class CameraHealth(unittest.TestCase):
+    def setUp(self):
+        r = np.random.default_rng(1)
+        big = cv2.resize(r.integers(0, 255, (24, 44), np.uint8), (440, 240), interpolation=cv2.INTER_CUBIC)
+        self.scene, self.noise = big, r
+
+    def view(self, dx=0, light=1.0):
+        v = self.scene[20:200, 40 + dx:360 + dx].astype(float) * light + self.noise.normal(0, 2, (180, 320))
+        return np.clip(v, 0, 255).astype(np.uint8)
+
+    def watch(self, h, make, seconds, start):
+        out = []
+        for s in range(seconds):
+            out += [(s, *e) for e in h.step(make(s), (start + s) * 1000)]
+        return out
+
+    def test_each_problem_begins_after_its_time_and_ends(self):
+        for problem, bad, hold in (("dark", lambda s: self.view(light=0.02), 10), ("covered", lambda s: np.full((180, 320), 90, np.uint8) + self.noise.integers(0, 2, (180, 320), np.uint8), 10),
+                                   ("moved", lambda s: self.view(dx=30), 60), ("frozen", lambda s: self.scene[20:200, 40:360], 61)):
+            h = lr.Health()
+            self.assertEqual(self.watch(h, lambda s: self.view(), 90, 0), [], problem)
+            self.assertEqual(self.watch(h, bad, 90, 100), [(hold, problem, True)], problem)
+            self.assertEqual(self.watch(h, lambda s: self.view(), 30, 200), [(5, problem, False)], problem)
+
+    def test_a_truck_in_view_or_weaker_light_is_not_a_moved_camera(self):
+        def truck(s):
+            v = self.view(light=0.6)
+            v[30:180, 100:300] = 200
+            return cv2.add(v, self.noise.integers(0, 3, v.shape, np.uint8))
+        h = lr.Health()
+        self.watch(h, lambda s: self.view(), 5, 0)
+        self.assertEqual(self.watch(h, truck, 120, 10), [])
+
+
+class ForkliftNear(unittest.TestCase):
+    PERSON = (0.50, 0.40, 0.54, 0.60)                       # 0.2 of the height = 1.7 m
+
+    def run_it(self, lift, person=PERSON, speed=0.01, frames=20):
+        near, out = lr.Near(2.0), []
+        for i in range(frames):
+            f = (lift[0] + i * speed, lift[1], lift[2] + i * speed, lift[3])
+            out += near.step([(1, "forklift", f), (2, "person", person)], i * 200, 1.0)
+        return out
+
+    def test_moving_and_close_warns_once(self):
+        got = self.run_it((0.10, 0.35, 0.30, 0.60))
+        self.assertEqual([e[:2] for e in got], [(2, 1)])
+        self.assertLess(got[0][2], 2.0)
+
+    def test_parked_far_or_driver_does_not_warn(self):
+        self.assertEqual(self.run_it((0.30, 0.35, 0.48, 0.60), speed=0), [])
+        self.assertEqual(self.run_it((0.0, 0.35, 0.05, 0.60)), [])
+        self.assertEqual(self.run_it((0.45, 0.35, 0.60, 0.95), frames=8), [], "far below in the picture is far away, or the driver")
+        lift, out, near = (0.40, 0.30, 0.60, 0.70), [], lr.Near(2.0)
+        for i in range(20):                                 # the driver moves along with the forklift
+            d = i * 0.01
+            out += near.step([(1, "forklift", (lift[0] + d, 0.30, lift[2] + d, 0.70)), (2, "person", (0.46 + d, 0.35, 0.54 + d, 0.60))], i * 200, 1.0)
+        self.assertEqual(out, [])
+
+
+class LiveZones(unittest.TestCase):
+    ZONE = [[0.4, 0.0], [1.0, 0.0], [1.0, 1.0], [0.4, 1.0]]
+
+    def play(self, scene, frames, rule):
+        """frames: [(ms, tracks)]"""
+        c, out = v.Counter2D(scene), []
+        for ms, tracks in frames:
+            c.step(tracks, ms)
+            events, c.events = c.events, []
+            out += rule.step(c, events, ms)
+        return out, c
+
+    def test_restricted_and_blocked(self):
+        box = lambda x: (x - 0.05, 0.4, x + 0.05, 0.6)
+        z = [{"name": "Tank", "type": "restricted", "points": self.ZONE}]
+        walk = [(i * 200, [(1, "person", box(0.1 + 0.02 * i)), (2, "forklift", box(0.7))]) for i in range(30)]
+        out, _ = self.play({"zones": z}, walk, lr.Areas(z))
+        self.assertEqual([e[0:4] for e in out], [("RESTRICTED_ALERT", 1, "person", "Tank")])
+        z = [{"name": "Exit", "type": "clear", "points": self.ZONE}]
+        # The pallet gets a new number halfway and is hidden for 3 s; a person standing there is no obstacle.
+        still = [(i * 1000, [(1 if i < 30 else 5, "pallet", box(0.7))] if i not in (40, 41, 42) else []) for i in range(100)]
+        out, _ = self.play({"zones": z}, still, lr.Areas(z, 60))
+        self.assertEqual([(e[0], e[2], e[3]) for e in out], [("BLOCKED_ALERT", "pallet", "Exit")])
+        out, _ = self.play({"zones": z}, [(i * 1000, [(1, "person", box(0.7))]) for i in range(100)], lr.Areas(z, 60))
+        self.assertEqual(out, [])
+
+    def test_a_loading_visit_counts_goods_only(self):
+        scene = {"zones": [{"name": "Bay", "type": "bay", "points": self.ZONE}], "lines": [{"name": "L", "a": [0.3, 1.0], "b": [0.3, 0.0]}]}
+        truck = (1, "truck", (0.6, 0.2, 0.9, 0.8))
+        frames = []
+        for i in range(400):
+            t = [truck] if 10 <= i < 250 and i % 50 else []             # missed now and then
+            for k in range(3):                                          # three reels and their carrier cross the line
+                x = 0.1 + 0.02 * (i - 60 - 40 * k)
+                if 0.1 <= x <= 0.5:
+                    t += [(10 + k, "paper reel", (x - 0.02, 0.4, x + 0.02, 0.5)), (20 + k, "person", (x - 0.02, 0.4, x + 0.02, 0.5))]
+            frames.append((i * 200, t))
+        out, c = self.play(scene, frames, lr.Bays(scene["zones"]))
+        self.assertEqual([w for w, _ in out], ["start", "end"])
+        s = out[1][1]
+        self.assertEqual((dict(s["in"]), dict(s["out"])), ({"paper reel": 3}, {}))
+        self.assertAlmostEqual((s["end"] - s["start"]) / 1000, 47, delta=4)
+        self.assertEqual(c.tracks, {}, "a live camera must not collect tracks for ever")
+
+
+class PlatesAndOrders(unittest.TestCase):
+    TODAY = dt.date(2026, 12, 29)
+
+    def test_plates_follow_the_rules_of_the_app(self):
+        good = {"KA 01 AB 1234": "KA01AB1234", "KA01A81234": "KA01AB1234", "INDMH12DE1433": "MH12DE1433", "DL1CAB1234": "DL1CAB1234", "KA1A1234": "KA01A1234", "22BH1234AA": "22BH1234AA", "TN 09 BZ O123": None, "MH12DE143Z": "MH12DE1432"}
+        for raw, want in good.items():
+            got = ld.parse_plate(raw)
+            self.assertEqual(got and got[0], want, raw)
+        for junk in ("GOODS CARRIER", "9876543210", "XX01AB1234", "KA01AB0000", "KA00AB1234", "KA01AB123", "HORN OK PLEASE", ""):
+            self.assertIsNone(ld.parse_plate(junk), junk)
+
+    def test_two_row_plate_and_voting(self):
+        q = lambda x, y, w, h: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+        self.assertEqual(ld.find_plate([("GOODS CARRIER", 0.9, q(0, 0, 300, 40)), ("KA 01 AB", 0.9, q(100, 200, 120, 30)), ("1234", 0.9, q(110, 235, 80, 30))]), "KA01AB1234")
+        self.assertIsNone(ld.find_plate([("KA 01 AB", 0.9, q(100, 200, 120, 30)), ("1234", 0.9, q(110, 500, 80, 30))]))
+        votes = ld.Votes()
+        self.assertEqual([votes.add(1, p) for p in ("KA01AB1234", None, "KA01AB1284", "KA01AB1234", "KA01AB1234", "KA01AB1234")], [None] * 4 + ["KA01AB1234", None])
+        votes.forget({2})
+        self.assertEqual((votes.plate, dict(votes.tries)), ({}, {}))
+
+    def test_orders_and_verdicts(self):
+        names = ["person", "paper reel", "carton"]
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "o.csv"
+            f.write_text("Dispatch plan\nDate,Truck No,Material,No of Reels,DC No\n29/12/2026,ka-01-ab-1234,Paper Reels 120 GSM,2,D1\n29/12/2026,KA 01 AB 1234,PAPER REEL 150 GSM,1,D1\n28/12/2026,MH12DE1433,Paper reel,5,D2\n29/12/2026,TN09BZ0123,Kraft,4,D3\nTotal,,,12,\n")
+            orders = ld.read_orders(f)
+            self.assertEqual([(o["vehicle"], o["qty"]) for o in orders], [("KA01AB1234", 2), ("KA01AB1234", 1), ("MH12DE1433", 5), ("TN09BZ0123", 4)])
+            f.write_text("Truck No,Remark\nKA01AB1234,x\n")
+            with self.assertRaisesRegex(ValueError, "Qty"):
+                ld.read_orders(f)
+        said = lambda plate, n, line=True: ld.verdict(plate, Counter({"paper reel": n}), orders, names, self.TODAY, line)
+        self.assertEqual(said("KA01AB1234", 3), ("OK", "ordered paper reel 3, counted paper reel 3 (order D1)"))
+        self.assertEqual(said("KA01AB1234", 2)[0], "SHORT")
+        self.assertIn("paper reel extra by 1", said("KA01AB1234", 4)[1])
+        self.assertEqual(said("TN09BZ0123", 4)[0], "OK", "an unknown item name is compared by total")
+        self.assertEqual([said("MH12DE1433", 5)[0], said(None, 5)[0], said("KA01AB1234", 0, False)[0]], ["NO ORDER", "PLATE NOT READ", "NOT COUNTED"])
+
+
+class LiveProgram(unittest.TestCase):
+    """The whole program with a made-up detector: a video file as the camera, the dashboard, and the user's own server."""
+
+    def setUp(self):
+        import live
+        self.live, self.dir = live, tempfile.TemporaryDirectory()
+        self.w = Path(self.dir.name)
+        (self.w / "cameras").mkdir()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def program(self, **settings):
+        s = {k: d for k, (d, _) in self.live.SETTINGS.items()} | settings
+        class Track:
+            by_class = []
+            def __call__(self, dets, shape):
+                return dets
+        return self.live.Live(self.w, ["person", "paper reel", "truck"], lambda f: self.now, Track, s, {"Dock 1": "x"}, None)
+
+    def test_settings_and_cameras_files(self):
+        c = self.w / "cameras"
+        s = self.live.read_settings(c)
+        self.assertEqual((s["fps"], s["near_m"], s["server"]), (5, 2.0, ""))
+        self.assertEqual((c / "settings.txt").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.live.read_cameras(self.w), {})
+        self.assertEqual((c / "cameras.txt").stat().st_mode & 0o777, 0o600)
+        (c / "cameras.txt").write_text("Gate = rtsp://u:p=1@10.0.0.5/s?a=b\n#x = y\n")
+        self.assertEqual(self.live.read_cameras(self.w), {"Gate": "rtsp://u:p=1@10.0.0.5/s?a=b"})
+        for bad in ("../x = rtsp://a/b", "A = missing.mp4", "A = rtsp://a/b\na = rtsp://a/c"):
+            (c / "cameras.txt").write_text(bad)
+            with self.assertRaises(SystemExit):
+                self.live.read_cameras(self.w)
+
+    def test_loading_order_events_and_retention(self):
+        (self.w / "orders").mkdir()
+        (self.w / "orders/o.csv").write_text("Vehicle No,Item,Qty\nKA01AB1234,Paper reel,3\n")
+        (self.w / "cameras/Dock_1.json").write_text(json.dumps({"zones": [{"name": "Bay", "type": "bay", "points": LiveZones.ZONE}], "lines": [{"name": "Door", "a": [0.3, 1.0], "b": [0.3, 0.0]}]}))
+        p = self.program()
+        cam, start = p.cams["Dock 1"], time.time() - 200
+        frame = np.zeros((90, 160, 3), np.uint8)
+        for i in range(450):
+            self.now = [(1, "truck", (0.6, 0.2, 0.9, 0.8))] if i < 250 else []
+            for k in range(2):
+                x = 0.1 + 0.02 * (i - 60 - 40 * k)
+                if 0.1 <= x <= 0.5:
+                    self.now.append((10 + k, "paper reel", (x - 0.02, 0.4, x + 0.02, 0.5)))
+            if i == 100:
+                cam.votes.plate[1] = "KA01AB1234"
+            p.process(cam, frame, start + i * 0.2)
+        load, = p.store.rows("SELECT * FROM loads")
+        self.assertEqual((load["plate"], load["goods"], load["verdict"]), ("KA01AB1234", '{"paper reel": 2}', "SHORT"))
+        self.assertIn("short by 1", load["detail"])
+        kinds = Counter(r["type"] for r in p.store.rows("SELECT type FROM events"))
+        self.assertEqual((kinds["LINE_CROSS"], kinds["SESSION_START"], kinds["SESSION_END"], kinds["LOADING_MISMATCH"]), (2, 1, 1, 1))
+        self.assertTrue((self.w / "cameras/pictures" / load["picture"]).is_file())
+        self.assertNotIn("KA01AB1234", p.summary())
+        p.store.tidy(30, 0.0, time.time() * 1000)
+        self.assertEqual((list((self.w / "cameras/pictures").iterdir()), len(p.store.rows("SELECT 1 FROM events")) > 0), ([], True))
+        p.store.tidy(0, 1, time.time() * 1000 + 1000)
+        self.assertEqual(p.store.rows("SELECT 1 FROM events"), [])
+
+    def test_faces_are_blurred_and_nothing_else(self):
+        f = np.random.default_rng(0).integers(0, 255, (200, 300, 3), np.uint8)
+        b = self.live.blurred(f, [(1, "person", (0.2, 0.1, 0.4, 0.9)), (2, "truck", (0.6, 0.1, 0.9, 0.9))])
+        changed = np.argwhere((b != f).any(axis=2))
+        self.assertGreater(len(changed), 2000)
+        self.assertTrue((changed.min(axis=0) >= (20, 60)).all() and (changed.max(axis=0) < (70, 121)).all())
+
+    def test_dashboard_and_own_server(self):
+        import http.server
+        import threading
+        import urllib.error
+        import urllib.request
+        p = self.program()
+        self.now = [(1, "person", (0.2, 0.1, 0.4, 0.9))]
+        p.process(p.cams["Dock 1"], np.full((90, 160, 3), 90, np.uint8), time.time())
+        n = p.event(p.cams["Dock 1"], time.time() * 1000, "RESTRICTED_ALERT", 1, "person", "=1+1", "person entered")
+        web = self.live.ThreadingHTTPServer(("127.0.0.1", 0), None)
+        port = web.server_address[1]
+        web.RequestHandlerClass = self.live.handler(p, port)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+
+        def call(path, body=None, **headers):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", body, {k.replace("_", "-"): x for k, x in headers.items()})
+            try:
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=5) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read()
+        own = {"Origin": f"http://localhost:{port}"}
+        try:
+            for path in ("/", "/lines?camera=Dock%201", "/status", "/loads", "/live/Dock%201.jpg", "/frame/Dock%201.jpg", "/scene/Dock%201"):
+                self.assertEqual(call(path)[0], 200, path)
+            row = json.loads(call("/events?alerts=1&text=enter")[1])[0]
+            self.assertEqual((row["id"], call("/picture/" + row["picture"])[1][:2]), (n, b"\xff\xd8"))
+            self.assertEqual(json.loads(call("/events?text=%25")[1]), [])
+            self.assertIn(b",'=1+1,", call("/events.csv")[1])
+            for path in ("/picture/..%2Fevents.db", "/picture/../cameras.txt", "/cameras.txt", "/frame/x.jpg"):
+                self.assertEqual(call(path)[0], 404, path)
+            self.assertEqual(call("/events?day=x")[0], 400)
+            self.assertEqual(call("/status", Host="evil.example")[0], 403)
+            scene = json.dumps({"lines": [{"name": "L", "a": [0, 0.5], "b": [2, 0.5], "x": 1}], "zones": [{"name": "Z", "type": "bay", "points": [[0, 0], [1, 0], [1, 1]]}]}).encode()
+            self.assertEqual(call("/scene/Dock%201", scene)[0], 403, "another website may not change anything")
+            self.assertEqual(call("/scene/Dock%201", b'{"lines": [1]}', **own)[0], 400)
+            self.assertEqual(call("/scene/Dock%201", scene, **own)[0], 200)
+            self.assertEqual((p.cams["Dock 1"].scene["lines"][0]["b"], p.cams["Dock 1"].scene["zones"][0]["type"]), ([1.0, 0.5], "bay"))
+            self.assertEqual(call("/view/Dock%201", b"", **own)[0], 200)
+        finally:
+            web.shutdown()
+
+        got, answer = [], [500]
+        class Own(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+            def do_POST(self):
+                got.append((self.headers["Authorization"], json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.send_response(answer[0])
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Own)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        s = p.s | {"server": f"http://127.0.0.1:{server.server_address[1]}/api", "token": "t"}
+        try:
+            for code in (500, 302):
+                answer[0] = code
+                self.assertIn(str(code), self.live.sync(p.store, s))
+            answer[0] = 201
+            self.assertEqual(self.live.sync(p.store, s), "all events sent")
+            self.assertEqual(len(got), 3, "a redirect is not followed")
+            self.live.sync(p.store, s)
+            self.assertEqual(len(got), 3, "nothing is sent twice")
+        finally:
+            server.shutdown()
+        auth, body = got[-1]
+        self.assertEqual((auth, body["device"], set(body["events"][0])), ("Bearer t", "laptop-1", {"event_uid", "ts", "type", "track_id", "label", "source", "detail", "delta", "snapshot"}))
 
 
 class SpeedTest(unittest.TestCase):

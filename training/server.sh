@@ -14,6 +14,8 @@
 #   bash server.sh video     count objects in the clips in ~/depot-training/videos and compare with your count
 #   bash server.sh tags      read the reel tags on the photos in ~/depot-training/tags   (tags raw: search raw instead)
 #   bash server.sh stock     compare those tags with the stock list (.xlsx or .csv) in ~/depot-training/stock
+#   bash server.sh live      watch live cameras: counts, alerts, truck loading, with a dashboard in your browser
+#   bash server.sh second-look   install the small AI that checks alert pictures a second time (about 5 GB)
 #   bash server.sh status    how far is the training?
 #   bash server.sh stop      stop the training
 #
@@ -29,6 +31,8 @@ say() { printf '%s\n' "$*"; }
 die() { say "STOP: $*" >&2; exit 1; }
 ask() { [ "${YES:-}" = 1 ] && return; read -r -p "$1 [y/N] " a </dev/tty || a=n; [[ "$a" == [yY]* ]] || die "nothing was started."; }
 ready() { [ -f "$SYS/ready" ] || die "run this first: bash server.sh setup"; }
+watching() { ! flock -n "$SYS/live.lock" true; }                     # live cameras need the graphics card for themselves
+free_gpu() { ready; ! training || die "training is running. Wait for it, or run: bash server.sh stop"; ! watching || die "live cameras are running. Press Ctrl+C in their window first."; }
 training() { [ -f "$PID" ] && ps -p "$(cat "$PID")" -o args= 2>/dev/null | grep -q pipeline.py; }
 
 # Chooses the GPU with most free memory. Sets GPU and FREE (MB); FREE=0 without a usable GPU.
@@ -104,7 +108,7 @@ P
 }
 
 label() {
-  ready; ! training || die "training is running. Wait for it, or run: bash server.sh stop"
+  free_gpu
   [ -n "$(find "$WORK/raw" -type f -print -quit)" ] || die "there is nothing in $WORK/raw yet."
   cp "$HERE/review.html" "$WORK/"
   use_gpu 5000; cd "$RUN"
@@ -114,7 +118,7 @@ label() {
 
 train() {
   ready; ! training || die "training is already running. See: bash server.sh status"
-  ls "$WORK"/reviewed/*.zip >/dev/null 2>&1 || die "there is no reviewed zip in $WORK/reviewed yet."
+  free_gpu; ls "$WORK"/reviewed/*.zip >/dev/null 2>&1 || die "there is no reviewed zip in $WORK/reviewed yet."
   use_gpu 5000; cd "$RUN"
   local batch="${BATCH:-}"
   [ -n "$batch" ] || { if [ "$FREE" -ge 11000 ]; then batch=16; elif [ "$FREE" -ge 7000 ]; then batch=8; else batch=4; fi; }
@@ -128,7 +132,7 @@ train() {
 }
 
 next() {
-  ready; ! training || die "training is running. Wait for it, or run: bash server.sh stop"
+  free_gpu
   cp "$HERE/review.html" "$WORK/"
   use_gpu 5000; cd "$RUN"
   "$PY" "$HERE/pipeline.py" next "$WORK"
@@ -142,7 +146,7 @@ windows_folder() {   # Desktop or Downloads, wherever Windows keeps it, as a Lin
 auto() {
   ready
   exec 9>"$SYS/auto.lock"; flock -n 9 || die "it is already running in another window."
-  mkdir -p "$WORK/reviewed" "$WORK/tags" "$WORK/stock" "$WORK/videos"; cp "$HERE/review.html" "$HERE/lines.html" "$WORK/"
+  mkdir -p "$WORK/reviewed" "$WORK/tags" "$WORK/stock" "$WORK/orders" "$WORK/videos"; cp "$HERE/review.html" "$HERE/lines.html" "$WORK/"
   training || use_gpu 5000                      # asks its questions now, not in the middle of the night
   unset CUDA_VISIBLE_DEVICES CUDA_DEVICE_ORDER
   export YES=1
@@ -232,7 +236,7 @@ send() {   # only report.txt
 }
 
 video() {
-  ready; ! training || die "training is running. Wait for it, or run: bash server.sh stop"
+  free_gpu
   mkdir -p "$WORK/videos"; cp "$HERE/lines.html" "$WORK/"
   [ -n "$(find "$WORK/videos" -maxdepth 1 -type f -print -quit)" ] || die "put a video in $WORK/videos first."
   "$PY" -c "import lap" 2>/dev/null || "$SYS/uv" pip install -q --python "$PY" lap        # set up before this command existed
@@ -240,18 +244,68 @@ video() {
   "$PY" "$HERE/video_test.py" "$WORK" "$@"
 }
 
-tags() {
-  ready; mkdir -p "$WORK/tags"
+text_reader() {
   "$PY" -c "import rapidocr_onnxruntime" 2>/dev/null || { say "Installing the text reader (once, 20 MB)"
     "$SYS/uv" pip install -q --python "$PY" --no-deps rapidocr-onnxruntime==1.4.4          # its own OpenCV needs a screen
     "$SYS/uv" pip install -q --python "$PY" pyclipper shapely six pyyaml tqdm pillow; }
+}
+
+tags() {
+  ready; mkdir -p "$WORK/tags"; text_reader
   "$PY" "$HERE/tag_reader.py" "$WORK" "$@"
 }
 
+excel_reader() { "$PY" -c "import openpyxl" 2>/dev/null || "$SYS/uv" pip install -q --python "$PY" openpyxl==3.1.5; }
+
 stock() {
-  ready; mkdir -p "$WORK/stock"
-  "$PY" -c "import openpyxl" 2>/dev/null || "$SYS/uv" pip install -q --python "$PY" openpyxl==3.1.5
+  ready; mkdir -p "$WORK/stock"; excel_reader
   "$PY" "$HERE/stock_check.py" "$WORK"
+}
+
+live() {
+  free_gpu; excel_reader
+  "$PY" -c "import lap" 2>/dev/null || "$SYS/uv" pip install -q --python "$PY" lap
+  local set="$WORK/cameras/settings.txt" cams="$WORK/cameras/cameras.txt"
+  if [ ! -f "$cams" ]; then "$PY" "$HERE/live.py" "$WORK" || true; [ -z "$WSL" ] || notepad.exe "$(wslpath -w "$cams")" & return; fi
+  ! grep -qE '^ *plates *= *[^ ]' "$set" 2>/dev/null || text_reader
+  exec 8>"$SYS/live.lock"; flock -n 8 || die "live cameras are already running in another window."
+  use_gpu 3000; cd "$RUN"
+  ! grep -qE '^ *second_look *= *[^ ]' "$set" 2>/dev/null || second_start
+  local rc began
+  while :; do
+    began=$SECONDS; rc=0
+    "$PY" "$HERE/live.py" "$WORK" || rc=$?
+    [ $rc != 0 ] && [ $rc != 130 ] || break
+    [ $((SECONDS - began)) -ge 60 ] || die "it could not start, see above."      # a wrong setting; trying again will not help
+    say "It stopped unexpectedly. Starting again."; sleep 5
+  done
+}
+
+OLLAMA="$SYS/ollama"; MIND="${DEPOT_MIND:-qwen3-vl:4b}"
+second_start() {   # only reachable from this computer
+  curl -s -m 3 http://127.0.0.1:11434/api/version >/dev/null && return
+  [ -x "$OLLAMA/bin/ollama" ] || die "second_look is on, but not installed. Run: bash server.sh second-look"
+  OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS="$OLLAMA/models" OLLAMA_NUM_PARALLEL=1 nohup setsid "$OLLAMA/bin/ollama" serve >"$SYS/ollama.log" 2>&1 </dev/null 8>&- &
+  local i; for i in $(seq 1 30); do curl -s -m 2 http://127.0.0.1:11434/api/version >/dev/null && return; sleep 1; done
+  tail -5 "$SYS/ollama.log"; die "the second AI did not start, see above."
+}
+
+second_look() {
+  ready
+  if [ ! -x "$OLLAMA/bin/ollama" ]; then
+    say "1/2 Downloading Ollama, the program that runs it (about 2 GB)"
+    "$PY" -c "import zstandard" 2>/dev/null || "$SYS/uv" pip install -q --python "$PY" zstandard
+    rm -rf "$OLLAMA.new"; mkdir -p "$OLLAMA.new"
+    curl -fL --progress-bar https://github.com/ollama/ollama/releases/latest/download/ollama-linux-amd64.tar.zst |
+      "$PY" -c 'import sys, tarfile, zstandard
+with zstandard.ZstdDecompressor().stream_reader(sys.stdin.buffer) as z, tarfile.open(fileobj=z, mode="r|") as t: t.extractall(sys.argv[1], filter="tar")' "$OLLAMA.new" || die "the download failed. Run this again."
+    [ -x "$OLLAMA.new/bin/ollama" ] || die "the download is not what was expected."
+    rm -rf "$OLLAMA"; mv "$OLLAMA.new" "$OLLAMA"
+  fi
+  second_start
+  say "2/2 Downloading the model $MIND (about 3 GB)"
+  OLLAMA_HOST=127.0.0.1:11434 "$OLLAMA/bin/ollama" pull "$MIND" || die "the model could not be downloaded. Run this again."
+  say "Ready. To switch it on, put this in $WORK/cameras/settings.txt:  second_look = $MIND"
 }
 
 status() {
@@ -265,4 +319,5 @@ status() {
 
 stop() { training || { say "No training is running."; return; }; ask "Stop the training? Its progress will be lost."; kill -- "-$(cat "$PID")"; say "Stopped."; }
 
-case "${1:-}" in check|setup|label|train|next|auto|shortcut|connect|send|review|video|tags|stock|status|stop) "$@" ;; *) sed -n '2,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
+[ "${1:-}" != second-look ] || set -- second_look
+case "${1:-}" in check|setup|label|train|next|auto|shortcut|connect|send|review|video|tags|stock|live|second_look|status|stop) "$@" ;; *) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac

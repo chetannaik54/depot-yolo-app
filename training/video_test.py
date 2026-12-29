@@ -76,9 +76,10 @@ class Counter2D:
             if t["n"] >= 2:
                 self._zones(t, tid, name, ms)
         live = {t[0] for t in tracks}
-        for tid, t in self.tracks.items():               # lost for good: the visit ended when it was last seen
-            if tid not in live and t["in"] and ms - t["seen"] > KEEP_LOST_S * 1000:
+        for tid, t in list(self.tracks.items()):         # lost for good: the visit ended when it was last seen
+            if tid not in live and ms - t["seen"] > KEEP_LOST_S * 1000:
                 self._leave_all(t, tid, t["seen"])
+                del self.tracks[tid]                     # a live camera runs for months
         for i in range(len(self.zones)):
             self.most[i] = max(self.most[i], sum(i in self.tracks[tid]["in"] for tid in live))
 
@@ -214,7 +215,7 @@ def text(img, s, x, y, col):
     cv2.putText(img, s, (x + 3, y - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.55, col, 1, cv2.LINE_AA)
 
 
-def paint(frame, tracks, scene, c, ms):
+def paint(frame, tracks, scene, c, ms, stamp=None):
     s = min(1, 1280 / max(frame.shape[:2]))
     img = cv2.resize(frame, (int(frame.shape[1] * s) // 2 * 2, int(frame.shape[0] * s) // 2 * 2))
     h, w = img.shape[:2]
@@ -232,7 +233,7 @@ def paint(frame, tracks, scene, c, ms):
         cv2.line(img, a, b, (80, 255, 80), 3)
         cv2.arrowedLine(img, tuple(int(v) for v in mid), tuple(int(v) for v in tip), (80, 255, 80), 3, tipLength=0.4)
         text(img, f"{ln['name']}: IN {sum(n['IN'].values())}  OUT {sum(n['OUT'].values())}", *a, (80, 255, 80))
-    text(img, clock(ms), 4, h - 6, (255, 255, 255))
+    text(img, stamp or clock(ms), 4, h - 6, (255, 255, 255))
     return img
 
 

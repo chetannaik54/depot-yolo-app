@@ -10,6 +10,7 @@ After each step it writes send-to-claude/report.txt, which holds results as numb
 file names, except inside an error message.
 """
 import csv
+import fcntl
 import hashlib
 import json
 import os
@@ -73,6 +74,19 @@ def added_since_labelling(work):
     return any(p.stat().st_ctime > last for p in (work / "raw").rglob("*") if p.is_file())
 
 
+def cameras_running(work):
+    """server.sh holds this lock while live cameras use the graphics card."""
+    file = work / ".system/live.lock"
+    if not file.exists():
+        return False
+    with open(file) as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except OSError:
+            return True
+
+
 def newest(folder, pattern):
     found = sorted(folder.glob(pattern)) if folder.exists() else []
     return found[-1] if found else None
@@ -104,6 +118,8 @@ def report(work, problems):
         out += ["", f"REEL TAGS: {len(status)} reels, {status.count('OK')} OK", *(f"  {n} x {w}" for w, n in why.most_common())]
     if (t := work / "stock/results/summary.txt").exists():
         out += ["", "STOCK CHECK", t.read_text(encoding="utf-8").rstrip()]
+    if (t := work / "cameras/summary.txt").exists():
+        out += ["", "LIVE CAMERAS, last seen " + time.strftime("%Y-%m-%d %H:%M", time.localtime(t.stat().st_mtime)), t.read_text(encoding="utf-8").rstrip()]
     for i, s in enumerate(sorted((work / "videos/results").glob("*/summary.txt")), 1):
         out += ["", f"VIDEO {i}: " + s.read_text(encoding="utf-8").strip().split(": ", 1)[-1]]
     for step, text in problems.items():
@@ -219,6 +235,9 @@ class Auto:
             if state == "finished":
                 self.your_turn()
             return True
+        if cameras_running(self.work):
+            self.say("Live cameras are running. The rest waits until you stop them.")
+            return False
         mark = signature(self.work / "raw")
         if self.is_new("label", mark):
             self.say("New photos or videos: the AI is drawing boxes")

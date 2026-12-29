@@ -79,25 +79,31 @@ def read_tables(path):
         book.close()
 
 
-def columns_of(row):
+def columns_of(row, columns=COLUMNS):
     """{field: column number} for a possible heading row."""
     names = [re.sub(r"(INMM|INCM|INKGS|INKG|ININCH)$", "", plain(c)) for c in row]
     out = {}
-    for field, known in COLUMNS.items():
+    for field, known in columns.items():
         hit = next((names.index(k) for k in known if k in names), None)
         if hit is not None and hit not in out.values():
             out[field] = hit
     return out
 
 
-def read_stock(path):
-    """(reels in the list, {field: heading}) from the sheet that looks most like a reel list."""
+def find_table(path, columns, must):
+    """(columns, rows, number of the heading row) of the sheet that fits best, or None."""
     best = None
     for _, rows in read_tables(path):
         for i, row in enumerate(rows[:30]):
-            cols = columns_of(row)
-            if "reel_no" in cols and len(cols) >= 2 and (best is None or len(cols) > len(best[0])):
+            cols = columns_of(row, columns)
+            if all(m in cols for m in must) and len(cols) >= 2 and (best is None or len(cols) > len(best[0])):
                 best = (cols, rows, i)
+    return best
+
+
+def read_stock(path):
+    """(reels in the list, {field: heading}) from the sheet that looks most like a reel list."""
+    best = find_table(path, COLUMNS, ("reel_no",))
     if not best:
         heads = next((r for _, rows in read_tables(path) for r in rows if sum(bool(text(c)) for c in r) >= 2), [])
         raise SystemExit(f"No column with reel numbers was recognised in {path.name}.\nHeadings found: {', '.join(text(c) for c in heads if text(c)) or 'none'}\n"

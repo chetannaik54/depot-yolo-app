@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Depot cameras</title>
+<style>
+  :root { color-scheme: dark; --bg:#0f1626; --panel:#18223a; --line:#2b3a5e; --text:#e8edf8; --dim:#9aa8c7; --go:#2dd4a7; --bad:#ff8f8f; --warn:#ffc766; }
+  * { box-sizing:border-box; } body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui, sans-serif; }
+  header { position:sticky; top:0; z-index:1; display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--line); } h1 { font-size:18px; margin:0; }
+  main { padding:16px; max-width:1500px; margin:auto; } .dim { color:var(--dim); } .bad { color:var(--bad); } .warn { color:var(--warn); } .good { color:var(--go); } .grow { flex:1; }
+  button, select, input, a.btn { font:inherit; color:var(--text); background:#243252; border:1px solid var(--line); border-radius:8px; padding:8px 12px; text-decoration:none; } button, a.btn { cursor:pointer; } button[aria-selected=true] { background:var(--go); color:#05251c; font-weight:600; }
+  :focus-visible { outline:2px solid #fff; outline-offset:1px; }
+  #cams { display:grid; gap:16px; grid-template-columns:repeat(auto-fill, minmax(min(100%, 420px), 1fr)); } .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden; } .card.alarm { border-color:var(--bad); }
+  .card img { display:block; width:100%; aspect-ratio:16/9; object-fit:contain; background:#070b14; } .card div { padding:8px 12px; } .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; } h2 { font-size:16px; margin:0; }
+  .card img:not([src]) { visibility:hidden; }
+  .scroll { overflow-x:auto; } table { border-collapse:collapse; width:100%; } th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:middle; } th { color:var(--dim); font-weight:500; } td img { width:150px; display:block; border-radius:6px; cursor:zoom-in; } td.t { white-space:nowrap; }
+  dialog { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:8px; max-width:96vw; } dialog img { max-width:92vw; max-height:84vh; display:block; } [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header><h1>Depot cameras</h1>
+  <span role="tablist" class="row"><button role="tab" data-tab="cams">Cameras</button><button role="tab" data-tab="alerts">Alerts</button><button role="tab" data-tab="loads">Trucks</button><button role="tab" data-tab="events">All events</button></span>
+  <span class="grow"></span><span id="state" class="dim" role="status"></span></header>
+<main>
+  <section id="cams"></section>
+  <section id="log" hidden>
+    <p class="row"><select id="cam" aria-label="Camera"></select><select id="type" aria-label="Event"></select><input id="day" type="date" aria-label="Day"><input id="text" type="search" placeholder="Search object, place, plate" aria-label="Search"><a class="btn" id="csv" download>Download for Excel</a></p>
+    <div class="scroll"><table><thead><tr><th>Time</th><th>Camera</th><th>Event</th><th>Details</th><th>Picture</th></tr></thead><tbody id="rows"></tbody></table></div>
+    <p><button id="more">Show older</button></p>
+  </section>
+  <section id="trucks" hidden><p class="dim" id="orders"></p><div class="scroll"><table><thead><tr><th>Arrived</th><th>Left</th><th>Camera and bay</th><th>Plate</th><th>Result</th><th>Details</th><th>Picture</th></tr></thead><tbody id="loadrows"></tbody></table></div></section>
+</main>
+<dialog id="big"><img alt="Enlarged picture"></dialog>
+<script>
+"use strict";
+const $ = id => document.getElementById(id), el = (t, text, cls) => { const e = document.createElement(t); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const NAMES = { LINE_CROSS:"Crossed a line", ZONE_ENTER:"Entered a zone", ZONE_EXIT:"Left a zone", RESTRICTED_ALERT:"Person in a restricted zone", FORKLIFT_NEAR:"Person close to a forklift", BLOCKED_ALERT:"Area blocked", CAMERA_OFFLINE:"Camera offline", CAMERA_DARK:"Camera dark", CAMERA_COVERED:"Camera covered or out of focus", CAMERA_MOVED:"Camera moved", CAMERA_FROZEN:"Picture frozen", CAMERA_OK:"Camera fine again", PLATE_READ:"Number plate", SESSION_START:"Truck arrived", SESSION_END:"Truck left", LOADING_MISMATCH:"Loading differs from the order" };
+const PROBLEM = { dark:"dark", covered:"covered or out of focus", moved:"moved: lines and zones may be wrong", frozen:"picture frozen" }, ALERT = /ALERT|NEAR|MISMATCH|CAMERA_(?!OK)/;
+let tab = "cams", last = null, cards = {}, asked = 0;
+const time = ms => ms ? new Date(ms).toLocaleString([], { day:"2-digit", month:"short", hour:"2-digit", minute:"2-digit", second:"2-digit" }) : "";
+const get = async u => { const r = await fetch(u); if (!r.ok) throw new Error((await r.json()).error); return r.json(); };
+const photo = name => { const td = el("td"); if (name) { const i = el("img"); i.loading = "lazy"; i.src = "/picture/" + name; i.alt = "Picture of the event"; i.onerror = () => i.remove(); i.onclick = () => { $("big").firstChild.src = i.src; $("big").showModal(); }; td.append(i); } return td; };
+$("big").onclick = () => $("big").close();
+function card(c) { let k = cards[c.name];
+  if (!k) { k = cards[c.name] = { box:el("article", null, "card"), img:el("img"), head:el("div", null, "row"), info:el("div"), act:el("div", null, "row") }; k.img.alt = "Live picture of " + c.name;
+    const draw = el("a", "Draw lines and zones", "btn"); draw.href = "/lines?camera=" + encodeURIComponent(c.name); k.right = el("button", "This view is right"); k.right.onclick = async () => { await fetch("/view/" + encodeURIComponent(c.name), { method:"POST" }); status(); };
+    k.act.append(draw, k.right); k.box.append(k.img, k.head, k.info, k.act); $("cams").append(k.box); }
+  const bad = c.online === false ? ["offline"] : c.problems.map(p => PROBLEM[p]);
+  k.box.classList.toggle("alarm", bad.length > 0); k.right.hidden = !c.problems.includes("moved") && !c.problems.includes("covered");
+  k.head.replaceChildren(el("h2", c.name), el("span", c.online == null ? "connecting…" : bad.length ? bad.join(", ") : "working", c.online == null ? "dim" : bad.length ? "bad" : "good"), el("span", c.online ? c.fps + " pictures per second" : "", "dim"), ...(c.alerts ? [el("span", c.alerts + (c.alerts === 1 ? " alert" : " alerts") + " today", "warn")] : []));
+  const seen = Object.entries(c.seen).map(([n, v]) => `${n} ${v}`).join(", "); k.info.replaceChildren(el("p", "In view: " + (seen || "nothing")));
+  const by = {}; c.counts.forEach(r => (by[r.source] ??= { IN:[], OUT:[] })[r.way]?.push(`${r.label} ${r.n}`)); for (const [n, w] of Object.entries(by)) k.info.append(el("p", `${n} today:  IN ${w.IN.join(", ") || 0}   OUT ${w.OUT.join(", ") || 0}`));
+  if (!c.drawn && !c.counts.length) k.info.append(el("p", "Nothing is counted yet. Draw a line or a zone first.", "dim")); }
+async function status() { try { last = await get("/status"); last.cameras.forEach(card); $("orders").textContent = `Orders: ${last.orders}. Put the order list (.xlsx or .csv) in the orders folder.`; $("state").textContent = last.sync === "off" ? "" : "Your system: " + last.sync; $("state").className = "dim";
+    if ($("cam").options.length < 2) { $("cam").replaceChildren(new Option("All cameras", ""), ...last.cameras.map(c => new Option(c.name, c.name))); } } catch { $("state").textContent = "The program is not running."; $("state").className = "bad"; } }
+function pictures() { if (tab !== "cams" || document.hidden || !last) return; last.cameras.forEach(c => { const i = cards[c.name].img; if (c.online && (i.complete || !i.src)) i.src = `/live/${encodeURIComponent(c.name)}.jpg?${Date.now()}`; }); }
+const query = () => new URLSearchParams(Object.entries({ camera:$("cam").value, type:$("type").value, day:$("day").value, text:$("text").value.trim(), alerts:tab === "alerts" && !$("type").value ? 1 : "" }).filter(e => e[1]));
+async function log(before) { const n = ++asked, q = query(); $("csv").href = "/events.csv?" + q; if (before) q.set("before", before); let rows; try { rows = await get("/events?" + q); } catch { return; } if (n !== asked) return;
+  if (!before) $("rows").replaceChildren(); rows.forEach(r => { const tr = el("tr"), d = el("td", [r.label, r.source, r.detail].filter(Boolean).join(" · ")); if (r.second) d.append(el("div", "Second look " + r.second, r.second.startsWith("doubts") ? "warn" : "dim")); tr.append(el("td", time(r.ts), "t"), el("td", r.camera), el("td", NAMES[r.type] || r.type, ALERT.test(r.type) ? "bad" : ""), d, photo(r.picture)); tr.dataset.id = r.id; $("rows").append(tr); });
+  if (!$("rows").children.length) { const tr = el("tr"), td = el("td", "Nothing here yet.", "dim"); td.colSpan = 5; tr.append(td); $("rows").append(tr); } $("more").hidden = rows.length < 60; }
+async function loads() { let rows; try { rows = await get("/loads"); } catch { return; } $("loadrows").replaceChildren(...rows.map(r => { const tr = el("tr"); tr.append(el("td", time(r.start), "t"), el("td", time(r.end), "t"), el("td", `${r.camera}, ${r.bay}`), el("td", r.plate || ""), el("td", r.verdict, r.verdict === "OK" ? "good" : /SHORT|EXTRA/.test(r.verdict) ? "bad" : "warn"), el("td", r.detail || ""), photo(r.picture)); return tr; }));
+  if (!rows.length) { const tr = el("tr"), td = el("td", "No trucks yet. Draw a zone of the kind \"Loading bay\" where trucks stand, and a line that goods cross.", "dim"); td.colSpan = 7; tr.append(td); $("loadrows").append(tr); } }
+function show(t) { tab = t; document.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === t)); $("cams").hidden = t !== "cams"; $("log").hidden = t !== "alerts" && t !== "events"; $("trucks").hidden = t !== "loads";
+  $("type").replaceChildren(new Option(t === "alerts" ? "All alerts" : "All events", ""), ...Object.entries(NAMES).filter(([k]) => t !== "alerts" || ALERT.test(k)).map(([k, v]) => new Option(v, k))); if (!$("log").hidden) log(); if (t === "loads") loads(); }
+document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => show(b.dataset.tab)); ["cam", "type", "day"].forEach(i => $(i).onchange = () => log()); let wait; $("text").oninput = () => { clearTimeout(wait); wait = setTimeout(log, 300); };
+$("more").onclick = () => log($("rows").lastChild.dataset.id);
+show("cams"); status().then(pictures); setInterval(status, 3000); setInterval(pictures, 1000);
+setInterval(() => { if (document.hidden) return; if (tab === "loads") loads(); else if (tab !== "cams" && scrollY < 50 && $("rows").children.length <= 60 && !$("big").open) log(); }, 5000);
+</script>
+</body>
+</html>
