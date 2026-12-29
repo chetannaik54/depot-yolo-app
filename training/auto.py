@@ -177,7 +177,7 @@ class Auto:
     def your_turn(self):
         z = newest(self.work / "batches", "to-review-*.zip")
         if z:
-            self.say(f"YOUR TURN: open review.html, choose {z.name} from batches, check the boxes and press Save reviewed zip. I continue by myself after that.")
+            self.say(f"YOUR TURN: in another Ubuntu window, run  bash {HERE}/server.sh review  and check the boxes ({z.name}). After Save reviewed zip I continue by myself.")
 
     def training(self):
         """'running', 'finished' or 'stopped', from server.sh."""

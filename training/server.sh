@@ -8,6 +8,7 @@
 #   bash server.sh connect NAME/REPO   send each report to your own PRIVATE GitHub repository
 #   bash server.sh label     let the AI draw the first boxes on what is in ~/depot-training/raw
 #   bash server.sh label again   the same, replacing AI boxes that you have not reviewed
+#   bash server.sh review    open the page to check the boxes (Windows)
 #   bash server.sh train     train on the reviewed photos, in the background
 #   bash server.sh next      prepare the next photos to review, with the model trained so far
 #   bash server.sh video     count objects in the clips in ~/depot-training/videos and compare with your count
@@ -147,6 +148,18 @@ auto() {
   if [ -n "$WSL" ]; then "$PY" "$HERE/auto.py" "$WORK" "$(windows_folder Downloads)"; else "$PY" "$HERE/auto.py" "$WORK"; fi
 }
 
+review() {
+  [ -n "$WSL" ] || die "this is only for Windows. Elsewhere: open $WORK/review.html in a browser."
+  local z page; z="$(ls "$WORK"/batches/to-review-*.zip 2>/dev/null | tail -1)" || true
+  [ -n "$z" ] || die "there are no labelled photos yet. Put photos in $WORK/raw first."
+  cp "$HERE/review.html" "$WORK/"; page="$(wslpath -w "$WORK/review.html")"
+  wslpath -w "$z" | tr -d '\r\n' | clip.exe || true
+  explorer.exe "$page" || true                         # explorer reports an error even when it worked
+  say "The review page opens in your browser. Press Open zip there, then Ctrl+V and Enter: the file's address is already copied."
+  say "If no page opened, paste this in the address bar of Chrome:"; say "  $page"
+  say "If Ctrl+V gives nothing, type this instead:"; say "  $(wslpath -w "$z")"
+}
+
 shortcut() {
   [ -n "$WSL" ] || die "this is only for Windows."
   local d; d="$(windows_folder Desktop)"; [ -d "$d" ] || die "the Windows desktop folder was not found."
@@ -245,4 +258,4 @@ status() {
 
 stop() { training || { say "No training is running."; return; }; ask "Stop the training? Its progress will be lost."; kill -- "-$(cat "$PID")"; say "Stopped."; }
 
-case "${1:-}" in check|setup|label|train|next|auto|shortcut|connect|send|video|tags|status|stop) "$@" ;; *) sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
+case "${1:-}" in check|setup|label|train|next|auto|shortcut|connect|send|review|video|tags|status|stop) "$@" ;; *) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
