@@ -11,8 +11,20 @@ android {
         applicationId = "com.depot.yolo"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // CI passes its run number, so every build is newer than the last one.
+        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = "1.0.$versionCode"
+    }
+    // One permanent key (GitHub secret SIGNING_KEY) lets new builds install over old ones. Without it, for
+    // example on a developer's PC, the machine's own debug key is used.
+    System.getenv("SIGNING_KEYSTORE")?.let { path ->
+        signingConfigs.getByName("debug") {
+            storeFile = file(path)
+            storeType = "PKCS12"
+            storePassword = "depot-yolo"     // the keystore file itself is the secret
+            keyAlias = "depot"
+            keyPassword = "depot-yolo"
+        }
     }
     buildFeatures { viewBinding = true }
     androidResources { noCompress += "tflite" }

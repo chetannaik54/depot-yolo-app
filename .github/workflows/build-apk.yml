@@ -5,6 +5,13 @@ on:
     branches: [ccr-d2717054-w367q2, main]
   workflow_dispatch:
 
+permissions:
+  contents: write   # publish the APK the app updates itself from
+
+# Builds are published in order, so an older one can never replace a newer one.
+concurrency:
+  group: build-apk
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -39,6 +46,20 @@ jobs:
           pip install -r tools/requirements-export.txt
           python tools/export_models.py app/src/main/assets
 
+      - name: Set up signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          echo "APP_VERSION_CODE=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          if [ -n "$SIGNING_KEY" ]; then
+            printf '%s' "$SIGNING_KEY" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/signing.p12"
+            keytool -list -keystore "$RUNNER_TEMP/signing.p12" -storetype PKCS12 -storepass depot-yolo -alias depot > /dev/null \
+              || { echo "::error::The SIGNING_KEY secret is not the complete key text"; exit 1; }
+            echo "SIGNING_KEYSTORE=$RUNNER_TEMP/signing.p12" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No SIGNING_KEY secret: this APK gets a throwaway key and is not published for in-app updates"
+          fi
+
       - name: Build debug APK
         run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
 
@@ -47,3 +68,25 @@ jobs:
           name: depot-yolo-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish for in-app updates
+        if: env.SIGNING_KEYSTORE != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK="depot-yolo-$GITHUB_RUN_NUMBER.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK"
+          {
+            echo "versionCode=$GITHUB_RUN_NUMBER"
+            echo "versionName=1.0.$GITHUB_RUN_NUMBER"
+            echo "apk=$APK"
+            echo "sha256=$(sha256sum "$APK" | cut -d' ' -f1)"
+            echo "notes=$(git log -1 --format=%s)"
+          } > version.txt
+          gh release view latest-build > /dev/null 2>&1 || gh release create latest-build --target "$GITHUB_SHA" \
+            --title "Latest build" --notes "Newest test build. The app updates itself from here."
+          # APK first, then the pointer to it, then old APKs: the app never sees a missing file.
+          gh release upload latest-build "$APK" --clobber
+          gh release upload latest-build version.txt --clobber
+          gh release view latest-build --json assets --jq '.assets[].name' | grep '\.apk$' | grep -vx "$APK" | sort -V | head -n -1 \
+            | while read -r old; do gh release delete-asset latest-build "$old" --yes; done

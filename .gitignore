@@ -14,3 +14,7 @@ build/
 *.mkv
 *.webm
 *.avi
+*.p12
+*.jks
+*.keystore
+signing-key*

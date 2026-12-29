@@ -7,6 +7,13 @@ alerts) → local audit log → CSV/JSON/PDF export and optional sync to a Larav
 Works fully offline. A debug APK is built by GitHub Actions on every push
 (Actions → latest run → artifact `depot-yolo-debug-apk`).
 
+## Updating the app
+
+The app checks for a newer build when it starts, and in Settings → *Check for updates*. Tap *Update now*; data is kept.
+CI publishes each build to the `latest-build` release. This needs the repository secret `SIGNING_KEY` (base64 of a
+PKCS12 keystore, alias `depot`). Keep a private backup: without that key installed apps cannot be updated, and
+anyone who has it can sign an APK your tablet would accept. If the repository becomes private, in-app updates stop working.
+
 ## Validation status (read this first)
 
 What "working" means in this README. Nothing is called working because it compiles.

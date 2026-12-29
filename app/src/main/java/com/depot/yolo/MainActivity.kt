@@ -51,6 +51,8 @@ import com.depot.yolo.source.CameraFrameSource
 import com.depot.yolo.source.DecoderBenchmark
 import com.depot.yolo.source.Frame
 import com.depot.yolo.track.ByteTracker
+import com.depot.yolo.update.UpdateInfo
+import com.depot.yolo.update.Updater
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -172,6 +174,73 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---- app update -----------------------------------------------------------------------
+
+    private val updater by lazy { Updater(this) }
+
+    /** Result of handing an update to Android: either it needs the user's OK, or it failed. */
+    private val updateStatus = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) {
+            val code = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, android.content.pm.PackageInstaller.STATUS_FAILURE)
+            when (code) {
+                android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                    val confirm = androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
+                    if (confirm != null) startActivity(confirm)
+                }
+                android.content.pm.PackageInstaller.STATUS_SUCCESS, android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED -> {}
+                android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT, android.content.pm.PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+                    message("Update refused", "The installed app was signed with a different key. Export your data, uninstall once and install the latest APK; updates work after that.")
+                else -> message("Update failed", intent.getStringExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "Error $code")
+            }
+        }
+    }
+
+    private fun message(title: String, text: String) {
+        if (!isFinishing && !isDestroyed) AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show()
+    }
+
+    /** Looks for a newer build. [quiet] = at app start: say nothing when up to date or offline. */
+    private fun checkForUpdate(quiet: Boolean) = ioExecutor.execute {
+        val result = runCatching { updater.check() }
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            val info = result.getOrNull()
+            when {
+                info != null -> AlertDialog.Builder(this).setTitle("Update available: ${info.versionName}")
+                    .setMessage("Installed: build ${updater.installedCode}\n\n${info.notes}\n\nCounts, events and settings are kept. The app closes while it updates; open it again afterwards.")
+                    .setPositiveButton("Update now") { _, _ -> installUpdate(info) }
+                    .setNegativeButton("Later", null).show()
+                quiet -> result.exceptionOrNull()?.let { Log.i(TAG, "Update check: ${it.message}") }
+                result.isFailure -> message("Could not check", result.exceptionOrNull()?.message ?: "No connection")
+                else -> message("Up to date", "Build ${updater.installedCode} is the latest.")
+            }
+        }
+    }
+
+    private fun installUpdate(info: UpdateInfo) {
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this).setTitle("One-time permission")
+                .setMessage("Allow this app to install updates on the next screen, come back, and tap Update again (Settings > Check for updates).")
+                .setPositiveButton("Open") { _, _ ->
+                    startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                }.setNegativeButton("Cancel", null).show()
+            return
+        }
+        val wait = AlertDialog.Builder(this).setTitle("Updating to ${info.versionName}").setMessage("Downloading…").setCancelable(false).show()
+        ioExecutor.execute {
+            val result = runCatching {
+                val apk = updater.download(info) { p -> runOnUiThread { wait.setMessage("Downloading… $p%") } }
+                runOnUiThread { wait.setMessage("Installing…") }
+                updater.install(apk)
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                wait.dismiss()
+                result.exceptionOrNull()?.let { Log.w(TAG, "Update failed", it); message("Update failed", it.message ?: "Unknown error") }
+            }
+        }
+    }
+
     // ---- lifecycle ------------------------------------------------------------------------
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -195,6 +264,8 @@ class MainActivity : AppCompatActivity() {
         lines = store.loadLines(); zones = store.loadZones(); settings = store.loadSettings()
         applyConfig()
         setupButtons()
+        ContextCompat.registerReceiver(this, updateStatus, android.content.IntentFilter(Updater.ACTION_STATUS), ContextCompat.RECEIVER_NOT_EXPORTED)
+        if (savedInstanceState == null) checkForUpdate(quiet = true)
         binding.statsText.setOnClickListener { showModels() }
         // Benchmark aid: long-press the stats box to switch between bulk and the original per-float
         // conversion (identical model input) and compare the lb.* timings on the same scene.
@@ -214,6 +285,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        runCatching { unregisterReceiver(updateStatus) }
         anpr.close()
         // Close on the analysis thread (GPU delegate thread affinity), then stop it.
         cameraExecutor.execute { detector?.close(); detector = null }
@@ -675,6 +747,10 @@ class MainActivity : AppCompatActivity() {
         val anprBox = CheckBox(this).apply { text = "Read number plates (Indian plates, fixed gate camera)"; isChecked = s.anpr; form.addView(this) }
         form.addView(TextView(this).apply {
             text = "Everything that is not a vehicle, forklift or person is counted as an inventory item."; textSize = 11f
+        })
+        form.addView(android.widget.Button(this).apply {
+            text = "Check for updates (build ${updater.installedCode})"
+            setOnClickListener { checkForUpdate(quiet = false) }
         })
         form.addView(android.widget.Button(this).apply {
             text = "Choose detection model"
