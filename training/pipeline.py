@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from collections import Counter, defaultdict
@@ -439,6 +440,27 @@ def read_reviews(work, n_classes):
     return out
 
 
+def corrections(work):
+    """(photos changed, photos reviewed, boxes added or moved, boxes removed or moved) compared with what the AI had drawn."""
+    first, last = {}, {}
+    for z in sorted((work / "reviewed").glob("*.zip"), key=lambda p: p.stat().st_mtime):
+        m = re.match(r"reviewed-(\d{8}-\d{6}(?:-\d+)?)", z.name)
+        original = work / "batches" / f"to-review-{m[1]}.zip" if m else None
+        if not original or not original.exists():
+            continue
+        def boxes(f, n):
+            return Counter((int(c), *(round(float(v), 2) for v in xywh)) for c, *xywh in map(str.split, f.read(n).decode().splitlines()))
+        with zipfile.ZipFile(z) as a, zipfile.ZipFile(original) as b:
+            known = set(b.namelist())
+            for n in a.namelist():
+                if n.startswith("labels/") and n in known:
+                    last[n] = boxes(a, n)
+                    first.setdefault(n, boxes(b, n))
+    added = {n: sum((last[n] - first[n]).values()) for n in last}
+    gone = {n: sum((first[n] - last[n]).values()) for n in last}
+    return sum(1 for n in last if added[n] or gone[n]), len(last), sum(added.values()), sum(gone.values())
+
+
 def split_groups(scenes, classes_in, seed=0, tries=400):
     """Splits images into train/val/test (70/15/15) by whole scenes.
 
@@ -540,7 +562,8 @@ def loaders(memory_gb, cpus):
     return max(1, min(8, cpus or 1, int(memory_gb // 3)))
 
 
-def train(work, epochs=100, imgsz=640, base="yolo26n.pt", batch=16, scratch=None):
+def fit(work, out, epochs=100, imgsz=640, base="yolo26n.pt", batch=16, scratch=None):
+    """Trains, tests, and puts the model with its scores in the folder `out`."""
     import torch
     from ultralytics import YOLO
     start = time.time()
@@ -556,7 +579,6 @@ def train(work, epochs=100, imgsz=640, base="yolo26n.pt", batch=16, scratch=None
                 project=str(scratch), name="train", exist_ok=True, plots=True, seed=0)
     weights = scratch / "train/weights/best.pt"
     metrics = YOLO(weights).val(data=str(scratch / "data/data.yaml"), split="test", imgsz=imgsz, project=str(scratch), name="test", exist_ok=True)
-    out = work / "models" / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
     text = report_text(names, parts, counts, metrics, time.time() - start)
     (out / "report.txt").write_text(text)
@@ -566,8 +588,24 @@ def train(work, epochs=100, imgsz=640, base="yolo26n.pt", batch=16, scratch=None
     for pic in (scratch / "test").glob("*_pred.jpg"):       # test photos with its boxes drawn on them
         shutil.copy(pic, out)
     print("\n" + text, flush=True)
-    export(str(weights), imgsz, out)
-    print(f"Saved to {out}\nTablet: import model.tflite and labels.txt. Server: model.pt or model.onnx.")
+
+
+def train(work, options, run=subprocess.run):
+    """Training and conversion, each in a program of its own. The converter silently goes wrong when TensorFlow cannot get
+    memory on a graphics card that training still holds, so it starts after training has ended, and without the card."""
+    out = work / "models" / time.strftime("%Y%m%d-%H%M%S")
+    me = [sys.executable, str(Path(__file__).resolve())]
+    if run([*me, "fit", str(work), str(out), *options]).returncode:
+        raise SystemExit("Training failed, see above.")
+    imgsz = options[options.index("--imgsz") + 1]
+    if run([*me, "convert", str(out), "--imgsz", imgsz], env={**os.environ, "CUDA_VISIBLE_DEVICES": ""}).returncode:
+        note = "The files for the tablet and for other software could not be made. The model itself (model.pt) is fine."
+        with open(out / "report.txt", "a", encoding="utf-8") as f:
+            f.write("\n" + note + "\n")
+        print(note)
+    else:
+        print("Tablet: import model.tflite and labels.txt. Server: model.pt or model.onnx.")
+    print(f"Saved to {out}")
     return out
 
 
@@ -582,16 +620,28 @@ if __name__ == "__main__":
     x = s.add_parser("next")
     x.add_argument("work", type=Path)
     x.add_argument("--limit", type=int, default=100)
-    t = s.add_parser("train")
-    t.add_argument("work", type=Path)
-    t.add_argument("--epochs", type=int, default=100)
-    t.add_argument("--imgsz", type=int, default=640)
-    t.add_argument("--base", default="yolo26n.pt")
-    t.add_argument("--batch", type=int, default=16)
+    for name in ("train", "fit"):                           # fit and convert are the two halves of train
+        t = s.add_parser(name)
+        t.add_argument("work", type=Path)
+        if name == "fit":
+            t.add_argument("out", type=Path)
+        t.add_argument("--epochs", type=int, default=100)
+        t.add_argument("--imgsz", type=int, default=640)
+        t.add_argument("--base", default="yolo26n.pt")
+        t.add_argument("--batch", type=int, default=16)
+    c = s.add_parser("convert")
+    c.add_argument("out", type=Path)
+    c.add_argument("--imgsz", type=int, default=640)
     o = a.parse_args()
     if o.step == "prelabel":
         prelabel(o.work, o.every, limit=o.limit, again=o.again)
     elif o.step == "next":
         next_review(o.work, o.limit)
+    elif o.step == "fit":
+        fit(o.work, o.out, o.epochs, o.imgsz, o.base, o.batch)
+    elif o.step == "convert":
+        with tempfile.TemporaryDirectory() as tmp:          # the converter leaves many files behind
+            shutil.copy(o.out / "model.pt", Path(tmp) / "best.pt")
+            export(str(Path(tmp) / "best.pt"), o.imgsz, o.out)
     else:
-        train(o.work, o.epochs, o.imgsz, o.base, o.batch)
+        train(o.work, ["--epochs", str(o.epochs), "--imgsz", str(o.imgsz), "--base", o.base, "--batch", str(o.batch)])

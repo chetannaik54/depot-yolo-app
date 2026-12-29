@@ -35,8 +35,13 @@ def signature(folder, skip=None):
     return hashlib.sha1("\n".join(rows).encode()).hexdigest() if rows else ""
 
 
-def should_train(now, last):
-    return now >= FIRST if not last else now >= last + MORE
+def fingerprints(reviews):
+    return {n: hashlib.sha1(t.encode()).hexdigest()[:12] for n, t in reviews.items()}
+
+
+def still_needed(now, last):
+    """How many more photos must be reviewed, or corrected again, before training is worth it. 0 or less: train now."""
+    return MORE - sum(last.get(n) != h for n, h in now.items()) if last else FIRST - len(now)
 
 
 def from_downloads(downloads, work):
@@ -84,6 +89,9 @@ def report(work, problems):
         count = Counter(names[int(line.split()[0])] for t in reviews.values() for line in t.splitlines())
         out.append(f"Photos reviewed: {len(reviews)}, from {len({r['scene'] for r in rows if r['name'] in reviews})} scenes")
         out.append("Reviewed boxes: " + (", ".join(f"{n} {count[n]}" for n in names if count[n]) or "none"))
+        changed, compared, added, gone = pipeline.corrections(work)
+        if compared:
+            out.append(f"Corrections: {changed} of {compared} photos changed, {added} boxes added or moved, {gone} removed or moved")
     except Exception as e:
         out.append(f"Reviewed photos could not be read: {e}")
     if t := newest(work / "models", "*/report.txt"):
@@ -113,6 +121,7 @@ class Auto:
         self.work, self.downloads, self.windows = work, downloads, windows
         self.file = work / ".system/auto.json"
         self.done = json.loads(self.file.read_text()) if self.file.exists() else {}
+        self.done = {k: v for k, v in self.done.items() if not isinstance(v, int)}     # an earlier version stored a count here
         self.failed, self.problems, self.seen, self.told = {}, {}, {}, None
 
     def say(self, text):
@@ -218,9 +227,8 @@ class Auto:
         mark = signature(self.work / "reviewed")
         if self.is_new("reviewed", mark):
             self.finish("reviewed", mark)
-            last = self.done.get("train", 0)
             try:
-                count = len(pipeline.read_reviews(self.work, len(pipeline.read_objects())))
+                count = fingerprints(pipeline.read_reviews(self.work, len(pipeline.read_objects())))
             except Exception as e:                         # a damaged zip, or one made with another object list
                 self.problems["reviewed photos"] = str(e) or type(e).__name__
                 self.say(f"A reviewed zip cannot be used: {self.problems['reviewed photos']}")
@@ -228,8 +236,9 @@ class Auto:
                 self.tell()
                 return True
             self.problems.pop("reviewed photos", None)
-            if not should_train(count, last):
-                self.say(f"{count} photos reviewed. Training starts by itself at {last + MORE if last else FIRST}.")
+            missing = still_needed(count, self.done.get("train"))
+            if missing > 0:
+                self.say(f"{len(count)} photos reviewed. Training starts by itself after {missing} more, or after correcting that many again.")
             elif self.run("training", "train"):
                 self.problems.pop("training", None)
                 self.done["busy"] = count

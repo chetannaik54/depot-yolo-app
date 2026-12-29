@@ -1,5 +1,6 @@
 """python -m unittest training/test_pipeline.py   (needs only numpy and opencv)"""
 import os
+import subprocess
 import sys
 import time
 import tempfile
@@ -250,8 +251,33 @@ class Automation(unittest.TestCase):
         self.assertTrue(auto.added_since_labelling(self.work))
 
     def test_when_to_train(self):
-        self.assertEqual([auto.should_train(n, 0) for n in (0, 49, 50)], [False, False, True])
-        self.assertEqual([auto.should_train(n, 100) for n in (100, 119, 120)], [False, False, True])
+        some = lambda n, text="0 .5 .5 .1 .1": auto.fingerprints({f"p{i}": text for i in range(n)})
+        self.assertEqual([auto.still_needed(some(n), None) for n in (0, 49, 50)], [50, 1, 0])
+        self.assertEqual([auto.still_needed(some(n), some(100)) for n in (100, 119, 120)], [20, 1, 0])
+        self.assertEqual(auto.still_needed({**some(100), **some(20, "corrected")}, some(100)), 0)
+
+    def test_corrections_are_counted(self):
+        (self.work / "batches").mkdir()
+        def put(path, labels):
+            with zipfile.ZipFile(self.work / path, "w") as z:
+                for n, t in labels.items():
+                    z.writestr(f"labels/{n}.txt", t)
+        put("batches/to-review-20261229-080931.zip", {"a": "0 0.5 0.5 0.1 0.1\n", "b": "3 0.2 0.2 0.1 0.1\n3 0.8 0.8 0.1 0.1\n", "c": ""})
+        put("reviewed/reviewed-20261229-080931.zip", {"a": "0 0.500001 0.5 0.1 0.1\n", "b": "3 0.2 0.2 0.1 0.1\n1 0.8 0.8 0.1 0.1\n1 0.4 0.4 0.1 0.1\n"})
+        self.assertEqual(p.corrections(self.work), (1, 2, 2, 1))
+
+    def test_failed_conversion_does_not_spoil_the_training(self):
+        def run(cmd, env=None):
+            if cmd[2] == "fit":
+                Path(cmd[4]).mkdir(parents=True)
+                (Path(cmd[4]) / "report.txt").write_text("scores\n")
+            else:
+                self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "")
+            return subprocess.CompletedProcess(cmd, cmd[2] == "convert")
+        out = p.train(self.work, ["--imgsz", "640"], run=run)
+        self.assertIn("model.pt) is fine", (out / "report.txt").read_text())
+        with self.assertRaises(SystemExit):
+            p.train(self.work, ["--imgsz", "640"], run=lambda cmd, env=None: subprocess.CompletedProcess(cmd, 1))
 
     def test_report_has_no_reel_numbers_or_file_names(self):
         (self.work / "tags/results").mkdir(parents=True)
