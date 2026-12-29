@@ -1,6 +1,6 @@
 # Teach the detector new objects
 
-[Open the notebook in Google Colab](https://colab.research.google.com/github/chetannaik54/depot-yolo-app/blob/ccr-d2717054-w367q2/training/teach_model.ipynb) and follow its five steps.
+[Open the notebook in Google Colab](https://colab.research.google.com/github/chetannaik54/depot-yolo-app/blob/ccr-d2717054-w367q2/training/teach_model.ipynb) and follow its steps from top to bottom.
 
 | File | Purpose |
 |---|---|

@@ -62,6 +62,19 @@ class Pipeline(unittest.TestCase):
             self.assertIn("images/cam1_c.jpg", f.namelist())
             self.assertNotIn("images/cam2_a.jpg", f.namelist())
 
+    def test_zips_are_unpacked_once_and_odd_files_ignored(self):
+        self.photo("x.jpg", 1)
+        raw = self.work / "raw"
+        with zipfile.ZipFile(raw / "phone.zip", "w") as z:
+            z.write(raw / "x.jpg", "pallet/a.jpg")
+        (raw / "x.jpg").unlink()
+        (raw / "bad.zip").write_bytes(b"cut off")
+        (raw / "notes.txt").write_text("hi")
+        p.prelabel(self.work, labeller=lambda img: [(5, .9, BOX)])
+        self.assertEqual([r["source"] for r in p.read_manifests(self.work)], ["phone/pallet/a.jpg"])
+        self.assertTrue(next(self.work.glob("batches/2*/samples.jpg")).stat().st_size > 1000)
+        self.assertIsNone(p.prelabel(self.work, labeller=lambda img: []))
+
     def test_scenes_never_cross_the_split(self):
         scenes = {f"s{s}_{i}": f"s{s}" for s in range(20) for i in range(5)}
         cls = {n: {0, 1} if int(n[1:].split("_")[0]) % 4 == 0 else {0} for n in scenes}

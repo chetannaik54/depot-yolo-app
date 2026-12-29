@@ -21,11 +21,14 @@ import zipfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
+os.environ["MPLBACKEND"] = "Agg"        # Colab sets one that only works inside its own Python
+
 import cv2
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+IPHONE = {".heic", ".heif"}
+IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"} | IPHONE
 VIDEOS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm", ".3gp"}
 MAX_SIDE = 1920
 ASSETS = "https://github.com/ultralytics/assets/releases/download/v8.4.0"
@@ -52,6 +55,41 @@ def shrink(img):
     return cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else img
 
 
+def read_photo(path):
+    """The photo the right way up, or None if it cannot be read."""
+    if path.suffix.lower() not in IPHONE:
+        return cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+    try:
+        import pillow_heif
+        from PIL import Image, ImageOps
+        pillow_heif.register_heif_opener()
+        return cv2.cvtColor(np.asarray(ImageOps.exif_transpose(Image.open(path)).convert("RGB")), cv2.COLOR_RGB2BGR)
+    except ImportError:
+        print("  ! iPhone HEIC photos need: pip install pillow-heif")
+    except Exception as e:
+        print(f"  ! {e}")
+    return None
+
+
+def unpack(raw):
+    """Unpacks zips put in raw/ (such as the app's export) once, each into a folder of its own name."""
+    for z in sorted(raw.rglob("*.zip")):
+        to = z.with_suffix("")
+        if to.exists():
+            continue
+        tmp = to.with_name(to.name + ".part")
+        shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            with zipfile.ZipFile(z) as f:
+                f.extractall(tmp)
+        except zipfile.BadZipFile:
+            print(f"  ! damaged or incomplete zip, skipped: {z.name}")
+            shutil.rmtree(tmp, ignore_errors=True)
+            continue
+        tmp.rename(to)
+        print(f"Unpacked {z.name}")
+
+
 def view(img):
     """Tiny brightness map without overall brightness, to recognise near-identical frames."""
     g = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (32, 24), interpolation=cv2.INTER_AREA).astype(np.float32)
@@ -71,7 +109,11 @@ def scene_of(rel):
 
 def frames(raw, done, every_s, min_change):
     """Yields (source, name, scene, image) for new material, skipping frames that barely differ."""
-    files = sorted(p for p in raw.rglob("*") if p.suffix.lower() in IMAGES | VIDEOS)
+    everything = [p for p in raw.rglob("*") if p.is_file() and not p.name.startswith(".") and "__MACOSX" not in p.parts]
+    files = sorted(p for p in everything if p.suffix.lower() in IMAGES | VIDEOS)
+    other = sorted({p.suffix.lower() or "no extension" for p in everything} - IMAGES - VIDEOS - {".zip"})
+    if other:
+        print(f"  ! ignored, not photos or videos: {', '.join(other)}")
     last = {}
     for p in files:
         rel = p.relative_to(raw)
@@ -79,7 +121,7 @@ def frames(raw, done, every_s, min_change):
             continue
         base = safe(rel.with_suffix("").as_posix())
         if p.suffix.lower() in IMAGES:
-            img = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_COLOR)
+            img = read_photo(p)
             if img is None:
                 print(f"  ! unreadable, skipped: {rel}")
                 continue
@@ -159,6 +201,25 @@ class Labeller:
         return merge(special, common, self.vehicles)
 
 
+def sample_sheet(samples, names, path):
+    """One picture with up to 9 labelled photos, to judge the AI at a glance."""
+    tiles = []
+    for img, dets in samples:
+        s = min(640 / img.shape[1], 480 / img.shape[0])
+        small = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        for c, score, b in dets:
+            col = tuple(int(v) for v in cv2.cvtColor(np.uint8([[[(c * 37) % 180, 220, 255]]]), cv2.COLOR_HSV2BGR)[0, 0])
+            x1, y1, x2, y2 = (int(v * s) for v in b)
+            cv2.rectangle(small, (x1, y1), (x2, y2), col, 2)
+            cv2.putText(small, f"{names[c]} {score:.0%}", (x1 + 2, max(14, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv2.LINE_AA)
+        tile = np.zeros((480, 640, 3), np.uint8)
+        tile[: small.shape[0], : small.shape[1]] = small
+        tiles.append(tile)
+    cols = min(3, len(tiles))
+    tiles += [np.zeros_like(tiles[0])] * (-len(tiles) % cols)
+    cv2.imwrite(str(path), np.vstack([np.hstack(tiles[i:i + cols]) for i in range(0, len(tiles), cols)]), [cv2.IMWRITE_JPEG_QUALITY, 85])
+
+
 def to_yolo(dets, w, h):
     return "".join(f"{c} {(b[0] + b[2]) / 2 / w:.6f} {(b[1] + b[3]) / 2 / h:.6f} {(b[2] - b[0]) / w:.6f} {(b[3] - b[1]) / h:.6f}\n"
                    for c, _, b in dets)
@@ -176,12 +237,13 @@ def prelabel(work, every_s=2.0, min_change=4.0, limit=1000, labeller=None):
     objects = read_objects()
     raw = work / "raw"
     raw.mkdir(parents=True, exist_ok=True)
+    unpack(raw)
     known = read_manifests(work)
     done, taken = {r["source"] for r in known}, {r["name"] for r in known}
     todo = frames(raw, done, every_s, min_change)
     first = next(todo, None)
     if first is None:
-        print(f"Nothing new in {raw}")
+        print(f"Nothing new in {raw}. Add photos or videos there first." if not known else "Nothing new: everything in raw/ has been labelled already.")
         return None
     labeller = labeller or Labeller(objects)
     batch = time.strftime("%Y%m%d-%H%M%S")
@@ -191,6 +253,7 @@ def prelabel(work, every_s=2.0, min_change=4.0, limit=1000, labeller=None):
         batch = f"{stamp}-{n}"
     tmp = work / "batches" / f".{batch}"
     (tmp / "images").mkdir(parents=True)
+    samples, rng = [], random.Random(0)
     count, rows, zbytes = Counter(), [], work / "batches" / f"to-review-{batch}.zip"
     part = zbytes.with_suffix(".part")
     with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED) as z:
@@ -209,6 +272,10 @@ def prelabel(work, every_s=2.0, min_change=4.0, limit=1000, labeller=None):
             z.writestr(f"images/{name}.jpg", jpg.tobytes())
             z.writestr(f"labels/{name}.txt", to_yolo(dets, img.shape[1], img.shape[0]))
             rows.append((source, name, scene))
+            if len(samples) < 9:                             # a random choice from the whole batch
+                samples.append((img, dets))
+            elif (k := rng.randrange(len(rows))) < 9:
+                samples[k] = (img, dets)
             if len(rows) % 25 == 0:
                 print(f"  {len(rows)} images…", flush=True)
             item = next(todo, None)
@@ -218,6 +285,7 @@ def prelabel(work, every_s=2.0, min_change=4.0, limit=1000, labeller=None):
                 break
     with open(tmp / "manifest.csv", "w", newline="") as f:
         csv.writer(f).writerows([("source", "name", "scene"), *rows])
+    sample_sheet(samples, [n for n, _, _ in objects], tmp / "samples.jpg")
     part.rename(zbytes)
     tmp.rename(tmp.with_name(batch))
     print(f"\n{len(rows)} images ready: {zbytes}\nFound by the AI (check them!):")
