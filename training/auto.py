@@ -140,8 +140,13 @@ class Auto:
 
     def tell(self, open_folder=True):
         text = report(self.work, self.problems)
-        copied = False
-        if self.windows:
+        copied = sent = False
+        if (self.work / ".system/results/.git").exists():
+            p = subprocess.run(["bash", str(HERE / "server.sh"), "send"], capture_output=True, text=True)
+            sent = p.returncode == 0
+            if not sent:
+                self.say((p.stderr.strip().splitlines() or ["The report could not be sent."])[-1])
+        if self.windows and not sent:
             try:
                 copied = subprocess.run(["clip.exe"], input=text.encode("utf-16"), timeout=20).returncode == 0
                 if open_folder:
@@ -149,7 +154,7 @@ class Auto:
             except (OSError, subprocess.TimeoutExpired):
                 pass
         print("\a", end="")
-        self.say("Report ready" + (": press Ctrl+V in the Claude chat to send it." if copied else f": {self.work}/send-to-claude/report.txt"))
+        self.say("Report sent to your private GitHub repository." if sent else "Report ready" + (": press Ctrl+V in the Claude chat to send it." if copied else f": {self.work}/send-to-claude/report.txt"))
 
     def is_new(self, step, mark):
         """True once a folder has changed and then stayed the same between two looks, so copying has finished."""
@@ -244,6 +249,9 @@ class Auto:
 
 
 def main():
+    if sys.argv[1] == "--report":
+        print(report(Path(sys.argv[2]), {}))
+        return
     work = Path(sys.argv[1])
     auto = Auto(work, Path(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else None, windows=len(sys.argv) > 2)
     print(f"Watching {work}. Leave this window open; press Ctrl+C to stop.\nPut photos and videos in raw, one folder per place.\n", flush=True)

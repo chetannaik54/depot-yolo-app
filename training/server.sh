@@ -5,6 +5,7 @@
 #   bash server.sh setup     install everything into ~/depot-training (once, no administrator rights)
 #   bash server.sh auto      do everything below by itself, whenever there is something new
 #   bash server.sh shortcut  put an icon for that on the Windows desktop
+#   bash server.sh connect NAME/REPO   send each report to your own PRIVATE GitHub repository
 #   bash server.sh label     let the AI draw the first boxes on what is in ~/depot-training/raw
 #   bash server.sh label again   the same, replacing AI boxes that you have not reviewed
 #   bash server.sh train     train on the reviewed photos, in the background
@@ -155,6 +156,43 @@ shortcut() {
   say "Done. Double-click 'Depot training' on your desktop to start."
 }
 
+public() { [ "$(curl -s -o /dev/null -m 20 -w '%{http_code}' "https://api.github.com/repos/$1")" = 200 ]; }   # visible without signing in
+
+# A key made here that opens only this one repository. Port 443, because office networks often block the usual one.
+connect() {
+  ready
+  local repo="${1:-}" key="$SYS/results_key"; repo="${repo#https://github.com/}"; repo="${repo%/}"; repo="${repo%.git}"
+  [[ "$repo" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || die "write it like this: bash server.sh connect yourname/depot-results"
+  command -v ssh-keygen >/dev/null || die "ssh is missing. Install it with: sudo apt install openssh-client"
+  ! public "$repo" || die "$repo is public. Make a PRIVATE repository, because results are not for everyone."
+  [ -f "$key" ] || ssh-keygen -q -t ed25519 -N "" -C depot-training -f "$key"
+  # GitHub's own identity, from its official address, so the reports cannot go to an impostor.
+  curl -fsS -m 30 https://api.github.com/meta | "$PY" -c 'import json,sys
+for k in json.load(sys.stdin)["ssh_keys"]: print("[ssh.github.com]:443", k)' >"$SYS/github_host" || die "GitHub could not be reached. Try again in a few minutes."
+  say "1. Open  https://github.com/$repo/settings/keys/new"
+  say "2. Title: laptop.  Key: copy this whole line:"; say; cat "$key.pub"; say
+  say "3. Tick 'Allow write access', then press Add key."
+  [ "${YES:-}" = 1 ] || read -r -p "Press Enter here when that is done. " _ </dev/tty
+  local new="$SYS/results.new"; rm -rf "$new"
+  GIT_SSH_COMMAND="ssh -i '$key' -o IdentitiesOnly=yes -o UserKnownHostsFile='$SYS/github_host' -o BatchMode=yes" \
+    git clone -q "${DEPOT_RESULTS_URL:-ssh://git@ssh.github.com:443/$repo.git}" "$new" || die "GitHub did not accept it. Check the repository name and the key, then run this again."
+  git -C "$new" config core.sshCommand "ssh -i '$key' -o IdentitiesOnly=yes -o UserKnownHostsFile='$SYS/github_host' -o BatchMode=yes -o ConnectTimeout=20"
+  git -C "$new" config user.name depot-training; git -C "$new" config user.email depot-training@localhost
+  git -C "$new" config depot.repo "$repo"
+  rm -rf "$SYS/results"; mv "$new" "$SYS/results"
+  "$PY" "$HERE/auto.py" --report "$WORK" >/dev/null; send
+  say "Connected. From now on every report is sent to https://github.com/$repo by itself. Photos are never sent."
+}
+
+send() {   # only report.txt
+  local r="$SYS/results"; [ -d "$r/.git" ] || die "not connected. Run: bash server.sh connect yourname/depot-results"
+  ! public "$(git -C "$r" config depot.repo)" || die "the results repository is public now. Nothing was sent."
+  cp "$WORK/send-to-claude/report.txt" "$r/report.txt"; git -C "$r" add report.txt
+  git -C "$r" diff --cached --quiet || git -C "$r" commit -qm "Report $(date '+%Y-%m-%d %H:%M')"
+  git -C "$r" push -q origin HEAD:refs/heads/main || die "the report could not be sent. It goes along with the next one."
+  say "Report sent."
+}
+
 video() {
   ready; ! training || die "training is running. Wait for it, or run: bash server.sh stop"
   mkdir -p "$WORK/videos"; cp "$HERE/lines.html" "$WORK/"
@@ -183,4 +221,4 @@ status() {
 
 stop() { training || { say "No training is running."; return; }; ask "Stop the training? Its progress will be lost."; kill -- "-$(cat "$PID")"; say "Stopped."; }
 
-case "${1:-}" in check|setup|label|train|next|auto|shortcut|video|tags|status|stop) "$@" ;; *) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
+case "${1:-}" in check|setup|label|train|next|auto|shortcut|connect|send|video|tags|status|stop) "$@" ;; *) sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
