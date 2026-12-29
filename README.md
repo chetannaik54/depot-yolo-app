@@ -33,6 +33,7 @@ Phase 1 work plan: [`docs/PHASE1.md`](docs/PHASE1.md). Pipeline profiling: [`doc
 |---|---|
 | Models | Pick YOLOv8n, YOLO11n, YOLO26n, YOLO26s (320px) or YOLO26n 640px, or your imported model, without restarting. The picker shows the speed each reached on this device. **Compiles** (exports verified on a PC; switching not yet run on the tablet) |
 | Detection | YOLO (TFLite), letterbox preprocessing, GPU delegate with verified CPU fallback, NMS |
+| Number plates (ANPR) | Off by default. For tracked cars, trucks and buses at a fixed gate: high-resolution photo, on-device OCR, Indian plate format check, 3 agreeing reads. Logs `PLATE_READ` with a photo and adds the plate to the loading session. Plate rules **Unit**; camera and OCR **Compiles** only |
 | Tracking | ByteTrack (Kalman + Hungarian, two-stage association), class-aware, 4 s occlusion memory, duplicate pruning |
 | Live class count | Top-right box shows what is visible now, per class (e.g. `LIVE  keyboard 2 · person 1`), smoothed over 5 frames. Counts tracked objects only. **Compiles + Unit** (not yet seen on the tablet) |
 | Counting lines | Draw a line on the live view; counts IN/OUT per class, per-track debounce (no double counts) |
@@ -100,6 +101,7 @@ CI builds on every push. Locally: open in Android Studio (JDK 17, minSdk 24), ad
 | `data/EventDb.kt`, `Snapshotter.kt`, `Exporter.kt`, `EventUploader.kt` | Audit log, evidence images, reports, sync |
 | `OverlayView.kt` | Boxes, IDs, lines, zones, heatmap, touch drawing |
 | `AppearanceReid.kt`, `PerfMonitor.kt` | Experimental Re-ID; performance/thermal readout |
+| `anpr/` | Plate rules, voting, photo cropping (pure Kotlin, unit-tested) and the camera/OCR controller |
 | `docs/laravel/` | Laravel migration, model, controller, middleware for the sync API |
 | `docs/device-validation.md`, `docs/PHASE1.md`, `docs/performance.md` | Tablet test script, Phase 1 checklist, profiling notes |
 | `app/src/test/` | JUnit tests (`analytics/`, `track/`); `android/graphics/RectF.kt` is a test-only stand-in for the Android class |
@@ -108,6 +110,19 @@ CI builds on every push. Locally: open in Android Studio (JDK 17, minSdk 24), ad
 
 This repository is **public**. Do not commit warehouse or personal videos/photos (they can contain
 people). Keep test footage on the tablet or in private storage.
+
+## Number plates (ANPR)
+
+Turn on in Settings → *Read number plates*. The app then adds a photo use case (up to 2560×1920) to the camera;
+with it off, the camera is bound exactly as before. Detection keeps running on the 640×480 stream.
+
+- **Placement:** fixed tablet, 3–5 m from where vehicles stop, facing the plate as squarely as possible, plate well lit.
+- A plate is logged after 3 agreeing reads for the same vehicle, and once per visit (2-minute window).
+- Formats: `KA01AB1234` style (one or two rows) and the BH series. Other plates and hand-painted Hindi/regional numerals are not read.
+- Session linking needs a LOADING/UNLOADING zone and the vehicle's class in Settings → *Vehicle classes* (default `truck`).
+- **Accuracy is unmeasured.** Check logged plates against their photos before relying on them.
+- Plates and vehicle photos are personal data: agree a retention period and gate signage. If sync is on, the plate text
+  is sent to your server; photos stay on the tablet. OCR runs on the device, but Google ML Kit may send usage metrics to Google.
 
 ## Known limits (read before relying on counts)
 

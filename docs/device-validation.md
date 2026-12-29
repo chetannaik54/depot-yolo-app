@@ -36,6 +36,10 @@ shown in the run title.
 | T24 | Performance run | 10 min with 3+ people in view | fps stable; `thermal` stays `ok`/`light`; note the stage line at idle, busy and during an event burst | ☐ |
 | T25 | Live per-class count | Put 2 keyboards (or 2 of any COCO object) in view, wait 2 s; then remove one; then bring it back; also cover/uncover one briefly | Top-right shows `LIVE  keyboard 2`; after removing one it drops to `keyboard 1` within ~0.5 s; returns to 2 after re-adding; a brief hand-cover does **not** flip the count. Note: objects the model scores below 60 % never start a track and are not counted | ☐ |
 | T26 | Switch models | Tap the stats box, pick each model in turn; wait 15 s on the same scene; reopen the picker | Line 2 shows the new model name; detection continues without a restart; the picker lists fps and model ms per model; after an app restart the last choice is kept; no `THREAD MISMATCH` or `failed` line. Track IDs restart at 1 (expected) | ☐ |
+| T27 | ANPR on/off | Settings → *Read number plates* → Save | Preview continues; last stats line shows `ANPR: 0 photos …`, not `cannot take photos`. Note fps with it on and off. Turning it off removes the line | ☐ |
+| T28 | ANPR reading | Stop a vehicle 3–5 m away, plate visible, 10 s. Repeat with 10 vehicles, incl. two-row truck plates | Plate appears beside the box label; Events has one `PLATE_READ` with a photo per vehicle. Write down correct / wrong / missed | ☐ |
+| T29 | ANPR duplicates | Leave one vehicle parked 5 min, walk in front of it a few times | Still one `PLATE_READ` | ☐ |
+| T30 | ANPR + session | LOADING zone; truck enters, plate is read, truck leaves for 6 s | `SESSION_END` detail ends with `plate=…` | ☐ |
 
 ## Testing with video (e.g. iPhone clips)
 

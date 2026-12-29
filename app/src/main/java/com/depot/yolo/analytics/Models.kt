@@ -23,6 +23,8 @@ data class Settings(
     val countsSince: Long = 0L,
     /** Chosen detection model (ModelCatalog id); empty = never chosen. */
     val modelId: String = "",
+    /** Read number plates (adds a high-resolution photo use case to the camera). */
+    val anpr: Boolean = false,
 ) {
     /** Anything that is not a person, vehicle or forklift counts as an inventory item. */
     fun isItem(label: String) =
@@ -43,6 +45,8 @@ object EventType {
     const val UNEXPECTED_MOVE = "UNEXPECTED_MOVE"
     const val UNACCOUNTED = "UNACCOUNTED"
     const val MANUAL = "MANUAL"
+    /** Number plate confirmed for a vehicle; detail = the plate, e.g. KA01AB1234. */
+    const val PLATE_READ = "PLATE_READ"
 
     /** Events worth saving an annotated snapshot for. */
     val withSnapshot = setOf(

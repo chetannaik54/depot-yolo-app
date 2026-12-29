@@ -45,6 +45,7 @@ class ConfigStore(context: Context) {
             heatmap = o.optBoolean("heatmap", d.heatmap),
             countsSince = o.optLong("countsSince", d.countsSince),
             modelId = o.optString("modelId", d.modelId),
+            anpr = o.optBoolean("anpr", d.anpr),
         )
     }.getOrDefault(Settings())
 
@@ -67,7 +68,7 @@ class ConfigStore(context: Context) {
             .put("personClasses", s.personClasses.joinToString(","))
             .put("dwellAlertSec", s.dwellAlertSec).put("idleSec", s.idleSec)
             .put("reid", s.reid).put("heatmap", s.heatmap).put("countsSince", s.countsSince)
-            .put("modelId", s.modelId)
+            .put("modelId", s.modelId).put("anpr", s.anpr)
         prefs.edit().putString(KEY_LINES, la.toString()).putString(KEY_ZONES, za.toString())
             .putString(KEY_SETTINGS, so.toString()).apply()
     }

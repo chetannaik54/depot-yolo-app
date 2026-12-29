@@ -58,6 +58,9 @@ class OverlayView @JvmOverloads constructor(
         postInvalidate()
     }
 
+    /** Confirmed number plates by track id, shown beside the vehicle label. */
+    @Volatile var plates: Map<Int, String> = emptyMap()
+
     fun setAnalytics(lines: List<LineDef>, zones: List<ZoneDef>, occupancy: Map<String, Int>) {
         this.lines = lines; this.zones = zones; this.occupancy = occupancy
     }
@@ -167,7 +170,8 @@ class OverlayView @JvmOverloads constructor(
             canvas.drawRect(r, boxPaint)
 
             val id = if (d.trackId >= 0) "#${d.trackId} " else ""
-            val text = "$id${d.label} ${(d.score * 100).toInt()}%"
+            val plate = plates[d.trackId]?.let { " · $it" } ?: ""
+            val text = "$id${d.label} ${(d.score * 100).toInt()}%$plate"
             val tw = textPaint.measureText(text)
             val top = min(r.top - textPaint.textSize - 8f, r.top)
             canvas.drawRect(r.left, top, r.left + tw + 16f, top + textPaint.textSize + 10f, bgPaint)

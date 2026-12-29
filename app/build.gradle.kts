@@ -39,5 +39,8 @@ dependencies {
     // Required at runtime by GpuDelegate in TFLite 2.16 (else NoClassDefFoundError -> CPU fallback).
     implementation("org.tensorflow:tensorflow-lite-gpu-api:2.16.1")
 
+    // Number plates: on-device text recognition with the model bundled in the APK (no download).
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+
     testImplementation("junit:junit:4.13.2")
 }

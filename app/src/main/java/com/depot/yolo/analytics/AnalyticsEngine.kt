@@ -25,6 +25,7 @@ class AnalyticsEngine {
     val heat = FloatArray(GW * GH)
 
     private class TS(val id: Int, var label: String, now: Long) {
+        var plate: String? = null
         var prev: Pt? = null
         var cur = Pt(0f, 0f)
         var left = 0f; var top = 0f; var right = 0f; var bottom = 0f
@@ -43,6 +44,7 @@ class AnalyticsEngine {
 
     private class Session(val startMs: Long, val vehicleId: Int, val vehicleLabel: String) {
         var lastVehicleMs = startMs
+        var plate: String? = null
         val inCounts = HashMap<String, Int>()
         val outCounts = HashMap<String, Int>()
     }
@@ -51,6 +53,9 @@ class AnalyticsEngine {
     private val sessions = HashMap<String, Session>()
 
     fun resetHeat() = heat.fill(0f)
+
+    /** Records the number plate read for a track. Call from the thread that calls [process]. */
+    fun setPlate(trackId: Int, plate: String) { states[trackId]?.plate = plate }
 
     /**
      * Forgets all per-track state, open sessions and the heatmap so a replay can start from
@@ -173,11 +178,15 @@ class AnalyticsEngine {
                 } else {
                     sess.lastVehicleMs = now
                 }
+                // Any vehicle in the bay whose plate is known identifies the session.
+                live.firstOrNull { it.plate != null && it.label in s.vehicleClasses && z.id in it.zoneEnter }
+                    ?.let { sessions[z.id]?.plate = it.plate }
             } else if (sess != null && now - sess.lastVehicleMs > SESSION_END_GAP_MS) {
                 out += EventRecord(
                     ts = now, type = EventType.SESSION_END, trackId = sess.vehicleId,
                     label = sess.vehicleLabel, source = z.name,
-                    detail = "duration=${(now - sess.startMs) / 1000}s; in=${fmt(sess.inCounts)}; out=${fmt(sess.outCounts)}",
+                    detail = "duration=${(now - sess.startMs) / 1000}s; in=${fmt(sess.inCounts)}; out=${fmt(sess.outCounts)}" +
+                        (sess.plate?.let { "; plate=$it" } ?: ""),
                 )
                 sessions.remove(z.id)
             }

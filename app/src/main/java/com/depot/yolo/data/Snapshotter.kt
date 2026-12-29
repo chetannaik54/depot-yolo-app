@@ -40,6 +40,14 @@ class Snapshotter(context: Context) {
         }.getOrNull()
     }
 
+    /** Saves [image] as is (e.g. the vehicle photo a plate was read from). */
+    fun saveImage(image: Bitmap, tag: String, nowMs: Long): String? = runCatching {
+        val f = File(dir, "${nowMs}_$tag.jpg")
+        FileOutputStream(f).use { image.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        if (++saves % 50 == 0) prune()
+        f.absolutePath
+    }.getOrNull()
+
     private fun prune(keep: Int = 400) {
         val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: return
         files.take((files.size - keep).coerceAtLeast(0)).forEach { it.delete() }

@@ -211,4 +211,23 @@ class AnalyticsEngineTest {
         assertEquals("a replay after reset must repeat the same events", first, second)
         assertEquals(heat1, e.heat.sum(), 0.001f)
     }
+
+    @Test fun plateIsReportedInTheLoadingSession() {
+        val zone = ZoneDef("Z2", "Bay 1", ZoneType.LOADING,
+            listOf(Pt(0.5f, 0.1f), Pt(1f, 0.1f), Pt(1f, 1f), Pt(0.5f, 1f)))
+        fun sessionEnd(plateAtFrame: Int?): String {
+            val e = AnalyticsEngine().apply { zones = listOf(zone) }
+            val ev = ArrayList<EventRecord>()
+            for (i in 0 until 50) {
+                ev += e.process(listOf(tr(10, "truck", if (i < 10) 0.3f else 0.8f, 0.9f, 0.3f, 0.5f)), i * 100L)
+                if (i == plateAtFrame) e.setPlate(10, "KA01AB1234")
+            }
+            ev += run(e, 100, 5_000) { emptyList() }
+            return ev.first { it.type == EventType.SESSION_END }.detail
+        }
+        assertTrue("read before entering the bay", sessionEnd(3).endsWith("; plate=KA01AB1234"))
+        assertTrue("read while in the bay", sessionEnd(30).endsWith("; plate=KA01AB1234"))
+        assertFalse("no plate, unchanged text", sessionEnd(null).contains("plate"))
+        AnalyticsEngine().setPlate(99, "X")   // unknown track: ignored
+    }
 }

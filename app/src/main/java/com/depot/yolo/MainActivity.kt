@@ -38,6 +38,7 @@ import com.depot.yolo.analytics.Pt
 import com.depot.yolo.analytics.Settings
 import com.depot.yolo.analytics.ZoneDef
 import com.depot.yolo.analytics.ZoneType
+import com.depot.yolo.anpr.AnprController
 import com.depot.yolo.data.EventDb
 import com.depot.yolo.data.EventUploader
 import com.depot.yolo.data.Exporter
@@ -47,7 +48,6 @@ import com.depot.yolo.databinding.ActivityMainBinding
 import com.depot.yolo.pipeline.FramePipeline
 import com.depot.yolo.source.CameraFrameSource
 import com.depot.yolo.source.Frame
-import com.depot.yolo.source.FrameSource
 import com.depot.yolo.track.ByteTracker
 import java.io.File
 import java.text.SimpleDateFormat
@@ -71,7 +71,8 @@ class MainActivity : AppCompatActivity() {
     private val engine = AnalyticsEngine()
     private val liveCounter = LiveClassCounter()
     private lateinit var pipeline: FramePipeline
-    private lateinit var cameraSource: FrameSource
+    private lateinit var cameraSource: CameraFrameSource
+    private lateinit var anpr: AnprController
 
     // Persistence / services.
     private lateinit var store: ConfigStore
@@ -146,6 +147,7 @@ class MainActivity : AppCompatActivity() {
 
         pipeline = FramePipeline({ detector ?: createDetector() }, tracker, reid, engine) { settings.reid }
         cameraSource = CameraFrameSource(this, binding.previewView, cameraExecutor)
+        anpr = AnprController(cameraSource, cameraExecutor, ::onPlate)
 
         lines = store.loadLines(); zones = store.loadZones(); settings = store.loadSettings()
         applyConfig()
@@ -169,6 +171,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        anpr.close()
         // Close on the analysis thread (GPU delegate thread affinity), then stop it.
         cameraExecutor.execute { detector?.close(); detector = null }
         cameraExecutor.shutdown()
@@ -195,6 +198,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Starts the live camera as the frame source (CameraX setup lives in CameraFrameSource). */
     private fun startCamera() {
+        cameraSource.photosEnabled = settings.anpr
         cameraSource.start(::onFrame)
     }
 
@@ -220,6 +224,9 @@ class MainActivity : AppCompatActivity() {
         val bitmap = frame.bitmap
         // Live per-class count of what is visible now (smoothed over a few frames).
         val liveText = LiveClassCounter.format(liveCounter.update(tracks.filter { it.trackId >= 0 }.map { it.label }))
+
+        if (s.anpr) anpr.onFrame(tracks, s.vehicleClasses, bitmap.width / bitmap.height.toFloat(), frame.timestampMs)
+        binding.overlay.plates = if (s.anpr) anpr.plates() else emptyMap()
 
         val e0 = System.nanoTime()
         if (events.isNotEmpty()) {
@@ -263,13 +270,27 @@ class MainActivity : AppCompatActivity() {
                 " · $threadTxt" +
                 " · conv:${if (det.legacyConversion) "LEGACY" else "bulk"}\n" +
                 perf.stageSummary() + "\n" +
-                perf.summary() + "\n" + uploader.lastStatus + detectorNote
+                perf.summary() + "\n" + uploader.lastStatus +
+                (if (s.anpr) "\n" + anpr.status() else "") + detectorNote
             runOnUiThread {
                 binding.statsText.text = stats
                 binding.countsText.text = liveText + "\n" + counts
             }
             perf.stage("stats+db", System.nanoTime() - u0)
         }
+    }
+
+    /**
+     * A plate was confirmed for a vehicle (analysis thread). [isNewVisit] is false when the same plate was
+     * just seen under another track ID; the session is still linked, but nothing is logged twice.
+     */
+    private fun onPlate(trackId: Int, label: String, plate: String, photo: Bitmap, now: Long, isNewVisit: Boolean) {
+        engine.setPlate(trackId, plate)
+        if (!isNewVisit) return
+        val shot = snapshots.saveImage(photo, EventType.PLATE_READ, now)
+        db.insert(EventRecord(ts = now, type = EventType.PLATE_READ, trackId = trackId, label = label,
+            source = "ANPR", detail = plate, snapshot = shot))
+        uploader.kick()
     }
 
     private fun handleEvents(events: List<EventRecord>, frame: Bitmap, tracks: List<Detection>, now: Long) {
@@ -344,6 +365,7 @@ class MainActivity : AppCompatActivity() {
             // Tracks from another model (maybe other classes) must not carry over.
             pipeline.reset()
             liveCounter.reset()
+            anpr.reset()
             perf.reset()
         }
     }
@@ -557,6 +579,7 @@ class MainActivity : AppCompatActivity() {
         val dwell = field("Dwell alert (seconds)", s.dwellAlertSec.toString(), InputType.TYPE_CLASS_NUMBER)
         val idle = field("Forklift idle after (seconds)", s.idleSec.toString(), InputType.TYPE_CLASS_NUMBER)
         val reidBox = CheckBox(this).apply { text = "Experimental: appearance re-identification"; isChecked = s.reid; form.addView(this) }
+        val anprBox = CheckBox(this).apply { text = "Read number plates (Indian plates, fixed gate camera)"; isChecked = s.anpr; form.addView(this) }
         form.addView(TextView(this).apply {
             text = "Everything that is not a vehicle, forklift or person is counted as an inventory item."; textSize = 11f
         })
@@ -589,8 +612,10 @@ class MainActivity : AppCompatActivity() {
                     dwellAlertSec = dwell.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: s.dwellAlertSec,
                     idleSec = idle.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: s.idleSec,
                     reid = reidBox.isChecked,
+                    anpr = anprBox.isChecked,
                 )
                 saveConfig()
+                if (settings.anpr != s.anpr) startCamera()   // rebind with or without the photo use case
                 uploader.kick()
             }.setNegativeButton("Cancel", null).show()
     }

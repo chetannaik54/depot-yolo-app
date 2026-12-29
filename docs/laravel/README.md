@@ -49,6 +49,6 @@ Use HTTPS outside a trusted LAN (the app allows plain HTTP only so on-prem serve
 
 Event types: `LINE_CROSS` (detail IN/OUT), `ZONE_ENTER`, `ZONE_EXIT`, `RESTRICTED_ALERT`, `DWELL_ALERT`,
 `SESSION_START`, `SESSION_END` (duration + items in/out), `FORKLIFT_IDLE`, `PICKUP`, `DROP`,
-`UNEXPECTED_MOVE`, `UNACCOUNTED`, `MANUAL` (count correction, signed `delta`).
+`UNEXPECTED_MOVE`, `UNACCOUNTED`, `PLATE_READ` (detail = plate, e.g. `KA01AB1234`), `MANUAL` (count correction, signed `delta`).
 
 Snapshots are **not** uploaded yet (only the file name); add a multipart endpoint if you need the images centrally.
