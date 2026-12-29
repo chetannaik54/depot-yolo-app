@@ -48,7 +48,7 @@ def label_of(text):
                 best = (score, field)
     if best[0] >= (0.8 if len(t) > 4 else 0.66):
         return best[1], ""
-    for field, (names, _) in FIELDS.items():              # "REEL NO. B256234" read as one line
+    for field, (names, _) in FIELDS.items():              # "REEL NO. A123456" read as one line
         for n in names:
             if len(n) >= 5 and t.startswith(n):
                 m = re.match(r"\W*".join(n) + r"\W*(.+)", text.upper())
@@ -104,16 +104,22 @@ def parse(lines):
                 used.append(lab)
             else:
                 open_labels.append((f, lab))
-        # On a round reel the lines bend, so a value can sit nearly level with the wrong name. Best matches choose first,
-        # and every value is used once.
-        pairs = [(abs(i.y - lab.y) / max(lab.h, i.h), i.x1, f, lab, i) for f, lab in open_labels for i in items
-                 if id(i) not in taken and i.x1 > lab.x2 - lab.h and i.x1 - lab.x2 < 25 * lab.h]
-        gone = set()
-        for off, _, f, lab, i in sorted(pairs, key=lambda x: x[:2]):
-            if off < 1.0 and f not in fields and id(i) not in gone and (value := clean(f, i.text)) is not None:
-                fields[f] = value
-                gone.add(id(i))
-                used += [lab, i]
+        # On a round reel the lines bend, so a value can sit nearly level with the wrong name: best matches choose first,
+        # and every value is used once. Photographed from the side, lines are not parallel: then each line's own slope
+        # shows where its value is. The way that makes the tag's weight agree is the right one.
+        ways = []
+        for follow in (0, 1):
+            got, parts, gone = dict(fields), list(used), set()
+            pairs = [(abs(i.y - lab.y - follow * (lab.slope * lab.w + i.slope * i.w) / (lab.w + i.w) * (i.x - lab.x)) / max(lab.h, i.h), i.x1, f, lab, i)
+                     for f, lab in open_labels for i in items
+                     if id(i) not in taken and i.x1 > lab.x2 - lab.h and i.x1 - lab.x2 < 25 * lab.h]
+            for off, _, f, lab, i in sorted(pairs, key=lambda x: x[:2]):
+                if off < 1.0 and f not in got and id(i) not in gone and (value := clean(f, i.text)) is not None:
+                    got[f] = value
+                    gone.add(id(i))
+                    parts += [lab, i]
+            ways.append((got, parts))
+        fields, used = max(ways, key=lambda w: (weight_check(w[0]) is True, len(w[0])))
         if len(fields) >= 3 and sum(isinstance(v, float) for v in fields.values()) >= 2:
             pts = np.concatenate([i.quad for i in used])
             tags.append((fields, (*pts.min(0), *pts.max(0)), float(np.median([i.h for i in used]))))
@@ -124,6 +130,9 @@ class SimpleLine:
     def __init__(self, text, conf, quad, turned):
         self.text, self.conf, self.quad = text, conf, quad
         self.x1, self.x2 = turned[[0, 3], 0].min(), turned[[1, 2], 0].max()
+        self.x, self.w = turned[:, 0].mean(), max(1.0, self.x2 - self.x1)
+        run = turned[1] - turned[0]
+        self.slope = float(np.clip(run[1] / run[0], -0.5, 0.5)) if run[0] > 0 else 0.0
         self.y, self.h = turned[:, 1].mean(), max(1.0, float(turned[[2, 3], 1].mean() - turned[[0, 1], 1].mean()))
 
 

@@ -214,6 +214,12 @@ class ReelTags(unittest.TestCase):
         (fields, _, _), = tr.parse(self.lines(lift=14))
         self.assertEqual(fields, self.WANT)
 
+    def test_photographed_from_the_side(self):
+        """Lines fan out: level at the top, steep at the bottom, by more than a whole row at the values."""
+        fan = [(t, c, np.array([[x, y + x * y * 0.0004] for x, y in q])) for t, c, q in self.lines()]
+        (fields, _, _), = tr.parse(fan)
+        self.assertEqual(fields, self.WANT)
+
     def test_two_tags_side_by_side(self):
         other = [(k, {"BEELNO": "C410002", "KCS": "550"}.get(k, val)) for k, val in self.ROWS]
         got = tr.parse(self.lines() + self.lines(other, x0=700))
