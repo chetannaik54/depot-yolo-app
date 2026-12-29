@@ -178,23 +178,6 @@ class MainActivity : AppCompatActivity() {
 
     private val updater by lazy { Updater(this) }
 
-    /** Result of handing an update to Android: either it needs the user's OK, or it failed. */
-    private val updateStatus = object : android.content.BroadcastReceiver() {
-        override fun onReceive(context: android.content.Context, intent: Intent) {
-            val code = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, android.content.pm.PackageInstaller.STATUS_FAILURE)
-            when (code) {
-                android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                    val confirm = androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
-                    if (confirm != null) startActivity(confirm)
-                }
-                android.content.pm.PackageInstaller.STATUS_SUCCESS, android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED -> {}
-                android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT, android.content.pm.PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
-                    message("Update refused", "The installed app was signed with a different key. Export your data, uninstall once and install the latest APK; updates work after that.")
-                else -> message("Update failed", intent.getStringExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "Error $code")
-            }
-        }
-    }
-
     private fun message(title: String, text: String) {
         if (!isFinishing && !isDestroyed) AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show()
     }
@@ -226,17 +209,23 @@ class MainActivity : AppCompatActivity() {
                 }.setNegativeButton("Cancel", null).show()
             return
         }
-        val wait = AlertDialog.Builder(this).setTitle("Updating to ${info.versionName}").setMessage("Downloading…").setCancelable(false).show()
+        val wait = AlertDialog.Builder(this).setTitle("Updating to ${info.versionName}").setMessage("Preparing…").setCancelable(false).show()
         ioExecutor.execute {
-            val result = runCatching {
-                val apk = updater.download(info) { p -> runOnUiThread { wait.setMessage("Downloading… $p%") } }
-                runOnUiThread { wait.setMessage("Installing…") }
-                updater.install(apk)
-            }
+            val result = runCatching { updater.download(info) { p -> runOnUiThread { wait.setMessage("Downloading… $p%") } } }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 wait.dismiss()
-                result.exceptionOrNull()?.let { Log.w(TAG, "Update failed", it); message("Update failed", it.message ?: "Unknown error") }
+                result.mapCatching { startActivity(updater.installScreen(it)) }.exceptionOrNull()?.let { Log.w(TAG, "Update failed", it) }
+                // Stays behind the install screen: if that is cancelled or refused, the user has a way on.
+                AlertDialog.Builder(this).setTitle(if (result.isSuccess) "Finish the update" else "Download failed")
+                    .setMessage(if (result.isSuccess) "Tap Update or Install on Android's screen. If it did not appear or was refused, try again or use the browser and tell us the message it showed."
+                        else result.exceptionOrNull()?.message ?: "Unknown error")
+                    .setPositiveButton("Try again") { _, _ -> installUpdate(info) }
+                    .setNeutralButton("Use browser") { _, _ ->
+                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(updater.browserUrl(info)))) }
+                            .onFailure { message("No browser found", updater.browserUrl(info)) }
+                    }
+                    .setNegativeButton("Close", null).show()
             }
         }
     }
@@ -264,7 +253,6 @@ class MainActivity : AppCompatActivity() {
         lines = store.loadLines(); zones = store.loadZones(); settings = store.loadSettings()
         applyConfig()
         setupButtons()
-        ContextCompat.registerReceiver(this, updateStatus, android.content.IntentFilter(Updater.ACTION_STATUS), ContextCompat.RECEIVER_NOT_EXPORTED)
         if (savedInstanceState == null) checkForUpdate(quiet = true)
         binding.statsText.setOnClickListener { showModels() }
         // Benchmark aid: long-press the stats box to switch between bulk and the original per-float
@@ -285,7 +273,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        runCatching { unregisterReceiver(updateStatus) }
         anpr.close()
         // Close on the analysis thread (GPU delegate thread affinity), then stop it.
         cameraExecutor.execute { detector?.close(); detector = null }

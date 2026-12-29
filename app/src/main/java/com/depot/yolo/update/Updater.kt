@@ -1,10 +1,8 @@
 package com.depot.yolo.update
 
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageInstaller
-import android.os.Build
+import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import java.io.File
 import java.net.HttpURLConnection
@@ -25,10 +23,25 @@ class Updater(private val context: Context) {
         return info.takeIf { it.versionCode > installedCode }
     }
 
-    /** Downloads the APK and verifies its checksum. [progress] gets 0..100. */
+    private fun apkFile(info: UpdateInfo) = File(File(context.cacheDir, "updates"), info.apk)
+
+    /** True when this version is already downloaded and intact, so retrying needs no second download. */
+    fun isDownloaded(info: UpdateInfo): Boolean {
+        val f = apkFile(info)
+        if (!f.exists()) return false
+        val digest = MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { input ->
+            val buf = ByteArray(1 shl 16)
+            while (true) { val n = input.read(buf); if (n < 0) break; digest.update(buf, 0, n) }
+        }
+        return hex(digest) == info.sha256
+    }
+
+    /** Downloads the APK (unless it is already here) and verifies its checksum. [progress] gets 0..100. */
     fun download(info: UpdateInfo, progress: (Int) -> Unit): File {
-        val dir = File(context.cacheDir, "updates").apply { deleteRecursively(); mkdirs() }
-        val file = File(dir, info.apk)
+        val file = apkFile(info)
+        if (isDownloaded(info)) return file
+        file.parentFile!!.apply { deleteRecursively(); mkdirs() }
         val digest = MessageDigest.getInstance("SHA-256")
         val conn = open(info.apk)
         try {
@@ -44,31 +57,22 @@ class Updater(private val context: Context) {
                 }
             } }
         } finally { conn.disconnect() }
-        val actual = digest.digest().joinToString("") { "%02x".format(it) }
-        if (actual != info.sha256) { file.delete(); throw IllegalStateException("Download is damaged, please try again") }
+        if (hex(digest) != info.sha256) { file.delete(); throw IllegalStateException("Download is damaged, please try again") }
         return file
     }
 
     /**
-     * Hands the APK to Android. The result arrives as broadcast [ACTION_STATUS]. From Android 12, once the app has
-     * been updated this way, later updates can install without the system's confirmation screen.
+     * Android's own install screen for this APK. It works the same on every manufacturer's system and shows its
+     * own error messages, unlike a background PackageInstaller session, which failed without a word on the tablet.
      */
-    fun install(apk: File) {
-        val installer = context.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        params.setAppPackageName(context.packageName)
-        if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-        val id = installer.createSession(params)
-        installer.openSession(id).use { session ->
-            session.openWrite("app", 0, apk.length()).use { out ->
-                apk.inputStream().use { it.copyTo(out) }
-                session.fsync(out)
-            }
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-            val status = PendingIntent.getBroadcast(context, id, Intent(ACTION_STATUS).setPackage(context.packageName), flags)
-            session.commit(status.intentSender)
-        }
-    }
+    fun installScreen(apk: File): Intent = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk), "application/vnd.android.package-archive")
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+    /** Direct download address, for installing through the browser instead. */
+    fun browserUrl(info: UpdateInfo) = "$BASE/${info.apk}"
+
+    private fun hex(d: MessageDigest) = d.digest().joinToString("") { "%02x".format(it) }
 
     private fun open(name: String): HttpURLConnection {
         val c = URL("$BASE/$name").openConnection() as HttpURLConnection
@@ -81,7 +85,6 @@ class Updater(private val context: Context) {
     }
 
     companion object {
-        const val ACTION_STATUS = "com.depot.yolo.UPDATE_STATUS"
         private const val BASE = "https://github.com/chetannaik54/depot-yolo-app/releases/download/latest-build"
     }
 }
