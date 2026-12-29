@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Teach the detector new objects on your own Linux server. Footage never leaves it.
+#
+#   bash server.sh check     is this server suitable? (changes nothing)
+#   bash server.sh setup     install everything into ~/depot-training (once, no administrator rights)
+#   bash server.sh label     let the AI draw the first boxes on what is in ~/depot-training/raw
+#   bash server.sh train     train on the reviewed photos, in the background
+#   bash server.sh status    how far is the training?
+#   bash server.sh stop      stop the training
+#
+# Optional: DEPOT_WORK=/other/folder   GPU=1   MODEL=yolo26m.pt   SIZE=960   EPOCHS=100   BATCH=8   YES=1 (ask nothing)
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORK="${DEPOT_WORK:-$HOME/depot-training}"
+SYS="$WORK/.system"; PY="$SYS/env/bin/python"; RUN="$SYS/run"; LOG="$WORK/training.log"; PID="$SYS/train.pid"
+export YOLO_CONFIG_DIR="$SYS/config" UV_PYTHON_INSTALL_DIR="$SYS/python"
+
+say() { printf '%s\n' "$*"; }
+die() { say "STOP: $*" >&2; exit 1; }
+ask() { [ "${YES:-}" = 1 ] && return; read -r -p "$1 [y/N] " a </dev/tty || a=n; [[ "$a" == [yY]* ]] || die "nothing was started."; }
+ready() { [ -f "$SYS/ready" ] || die "run this first: bash server.sh setup"; }
+training() { [ -f "$PID" ] && ps -p "$(cat "$PID")" -o args= 2>/dev/null | grep -q pipeline.py; }
+
+# Chooses the GPU with most free memory. Sets GPU and FREE (MB); FREE=0 without a usable GPU.
+gpu() {
+  FREE=0; local busy="" line
+  command -v nvidia-smi >/dev/null && line="$(nvidia-smi --query-gpu=index,memory.free,utilization.gpu,name --format=csv,noheader,nounits 2>/dev/null |
+    { if [ -n "${GPU:-}" ]; then awk -F', ' -v g="$GPU" '$1==g'; else sort -t, -k2 -nr; fi; } | sed -n 1p)" || line=""
+  if [ -n "$line" ]; then IFS=, read -r GPU FREE busy name <<<"$line"; FREE="${FREE// /}"; busy="${busy// /}"; [[ "$FREE" =~ ^[0-9]+$ ]] || FREE=0; fi
+  BUSY="$busy"
+}
+use_gpu() {
+  gpu
+  if [ "$FREE" = 0 ]; then ask "No NVIDIA GPU found. This will be extremely slow. Continue on the processor?"; export CUDA_VISIBLE_DEVICES=""; return; fi
+  [ "$FREE" -ge "$1" ] || die "only $FREE MB of GPU memory is free and $1 MB is needed. Other software is using the GPU."
+  say "Using GPU $GPU with $FREE MB free."
+  if [[ "$BUSY" =~ ^[0-9]+$ ]] && [ "$BUSY" -gt 10 ]; then ask "That GPU is $BUSY% busy, perhaps with live cameras. This would slow them down. Continue?"; fi
+  export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU"
+}
+
+check() {
+  say "--- copy everything from here ---"
+  say "System:    $( (. /etc/os-release && echo "$PRETTY_NAME") 2>/dev/null || uname -s), $(uname -m)"
+  say "Processor: $(nproc) threads, $(awk '/MemTotal/{printf "%.0f GB", $2/1048576}' /proc/meminfo) memory"
+  local place="$WORK"; while [ ! -e "$place" ]; do place="$(dirname "$place")"; done
+  local free; free="$(df -Pk "$place" | awk 'NR==2{print int($4/1048576)}')"
+  say "Free disk: $free GB"
+  if command -v nvidia-smi >/dev/null && nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi --query-gpu=index,name,memory.free,memory.total,utilization.gpu,driver_version --format=csv,noheader | sed 's/^/GPU (number, name, free, total, busy, driver): /'
+  else say "GPU:       no working NVIDIA GPU found"; fi
+  local bad=0 t; for t in git curl; do command -v $t >/dev/null || { say "Missing:   $t (Ubuntu: sudo apt install $t)"; bad=1; }; done
+  [ "$(uname -m)" = x86_64 ] || { say "Problem:   only x86_64 servers are supported"; bad=1; }
+  [ "$free" -ge 20 ] || { say "Problem:   at least 20 GB of free disk is needed"; bad=1; }
+  gpu; [ "$FREE" -ge 6000 ] || { say "Problem:   a GPU with at least 6000 MB of free memory is needed for training"; bad=1; }
+  [ $bad = 0 ] && say "Result:    suitable" || say "Result:    not ready, see above"
+  say "--- to here ---"
+}
+
+setup() {
+  command -v git >/dev/null || die "git is missing (Ubuntu: sudo apt install git)"
+  mkdir -p "$WORK/raw" "$WORK/reviewed" "$RUN" "$YOLO_CONFIG_DIR"; chmod 700 "$WORK"
+  rm -f "$SYS/ready"
+  if [ ! -x "$SYS/uv" ]; then
+    say "1/3 Getting the installer"
+    curl -fsSL https://github.com/astral-sh/uv/releases/latest/download/uv-installer.sh | env UV_INSTALL_DIR="$SYS" UV_NO_MODIFY_PATH=1 sh >/dev/null 2>&1 || die "download failed. Does this server have internet access?"
+  fi
+  say "2/3 Installing the AI software (several GB, 5-20 minutes)"
+  "$SYS/uv" venv -q --clear --python 3.11 "$SYS/env"
+  "$SYS/uv" pip install -q --python "$PY" -r "$HERE/../tools/requirements-export.txt" pillow-heif
+  # Servers have no screen libraries; use the OpenCV build that does not need them.
+  local v; v="$("$SYS/uv" pip show --python "$PY" opencv-python 2>/dev/null | awk '/^Version/{print $2}')"
+  "$SYS/uv" pip uninstall -q --python "$PY" opencv-python opencv-python-headless 2>/dev/null || true
+  "$SYS/uv" pip install -q --python "$PY" "opencv-python-headless==${v:-4.10.0.84}"
+  say "3/3 Checking"
+  gpu; [ "$FREE" = 0 ] || export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU"
+  "$PY" - <<'P' || die "the check failed. Send me the lines above."
+import cv2, torch
+from ultralytics import settings
+settings.update({"sync": False})           # no usage statistics to Ultralytics
+if torch.cuda.is_available():
+    x = torch.rand(256, 256, device=0)     # fails if this PyTorch is too old for the card
+    assert (x @ x).sum().item() > 0
+    print("GPU works:", torch.cuda.get_device_name(0))
+else:
+    print("! The AI software cannot use a GPU here. Send me this line and the output of: bash server.sh check")
+P
+  touch "$SYS/ready"
+  cp "$HERE/review.html" "$WORK/"
+  say "Ready. Put photos and videos in $WORK/raw, one sub-folder per camera, then run: bash server.sh label"
+}
+
+label() {
+  ready; ! training || die "training is running. Wait for it, or run: bash server.sh stop"
+  [ -n "$(find "$WORK/raw" -type f -print -quit)" ] || die "there is nothing in $WORK/raw yet."
+  use_gpu 5000; cd "$RUN"
+  "$PY" "$HERE/pipeline.py" prelabel "$WORK"
+  say; say "Next: copy review.html and the to-review zip to your PC, correct the boxes, and put the reviewed zip in $WORK/reviewed"
+}
+
+train() {
+  ready; ! training || die "training is already running. See: bash server.sh status"
+  ls "$WORK"/reviewed/*.zip >/dev/null 2>&1 || die "there is no reviewed zip in $WORK/reviewed yet."
+  use_gpu 5000; cd "$RUN"
+  local batch="${BATCH:-}"
+  [ -n "$batch" ] || { if [ "$FREE" -ge 11000 ]; then batch=16; elif [ "$FREE" -ge 7000 ]; then batch=8; else batch=4; fi; }
+  # Detached, so it goes on when you close the connection; low priority, so live software goes first on the processor.
+  nohup setsid nice -n 10 "$PY" "$HERE/pipeline.py" train "$WORK" --base "${MODEL:-yolo26s.pt}" --imgsz "${SIZE:-640}" --epochs "${EPOCHS:-100}" --batch "$batch" >"$LOG" 2>&1 </dev/null &
+  echo $! >"$PID"; sleep 5
+  training || { tail -5 "$LOG"; die "training did not start, see above."; }
+  say "Training has started. You can close this window. To see how far it is: bash server.sh status"
+}
+
+status() {
+  if training; then
+    say "Training is running."; tr '\r' '\n' <"$LOG" | grep -E '^ +[0-9]+/[0-9]+ ' | tail -1 | awk '{print "Round " $1 " (it may finish early once it stops improving)"}'
+  elif [ -f "$LOG" ] && grep -q '^Saved to ' "$LOG"; then
+    say "Training is finished."; local out; out="$(grep '^Saved to ' "$LOG" | tail -1 | cut -c10-)"; say; cat "$out/report.txt"; say; say "Files: $out"
+  elif [ -f "$LOG" ]; then say "Training stopped without finishing. Last lines:"; tr '\r' '\n' <"$LOG" | tail -8
+  else say "No training has been started yet."; fi
+}
+
+stop() { training || { say "No training is running."; return; }; ask "Stop the training? Its progress will be lost."; kill -- "-$(cat "$PID")"; say "Stopped."; }
+
+case "${1:-}" in check|setup|label|train|status|stop) "$1" ;; *) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;; esac
